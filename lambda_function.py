@@ -3534,6 +3534,25 @@ HOLD_STAGE_ID = 2094373
 _PIPELINE_UPDATED_CACHE = {'ts': 0.0, 'map': {}}
 RESTORE_LOG_KEY = 'obsolete-review/log.json'   # written by stale-deal-scanner
 RESTORE_GRACE_MINUTES = 15
+EST_VAL_FIELD = "custom_label_4009563"   # Est. Valuation, stored in billions; 0 = unknown
+
+
+def est_val_billions(v):
+    """EST_VAL_FIELD value -> float billions if > 0, else None (blank, 0 = unknown, junk)."""
+    try:
+        f = float(str(v).replace(',', '').replace('$', '').strip())
+    except (TypeError, ValueError):
+        return None
+    return f if f > 0 else None
+
+
+def est_val_cell_html(est_val):
+    """Grid price-cell text for a deal with no price but an Est. Valuation (billions)."""
+    if not est_val:
+        return ''
+    return ('<span class="est-val" title="Estimated valuation (no price yet)" '
+            'style="color:#6b7280;font-style:italic;white-space:nowrap;">'
+            f'Est. ~${est_val:.1f}B</span>')
 
 
 def _cf_scalar(cf, field):
@@ -3631,6 +3650,7 @@ def _load_pipeline_updated_at():
                     'refresh': _cf_int(cf, REFRESH_FIELD),
                     'seller_role': _cf_int(cf, SELLER_ROLE_FIELD),
                     'visibility': vis_normalize(_cf_scalar(cf, VISIBILITY_FIELD)),
+                    'est_val': est_val_billions(_cf_scalar(cf, EST_VAL_FIELD)),
                 }
             except (KeyError, TypeError, ValueError, AttributeError):
                 continue
@@ -5339,6 +5359,11 @@ def lambda_handler(event, context):
         net_valuation_text = format_valuation(net_valuation).strip()  # Remove any extra whitespace
         gross_display = format_currency(gross_price, include_cents=True) if gross_price is not None else ''
         gross_valuation_text = format_valuation(gross_valuation).strip()
+        if net_price is None and gross_price is None:
+            # No price yet: show the deal's Est. Valuation (buy or sell) in the Gross cell.
+            _ev = (_updated_map.get(str(deal['id'])) or {}).get('est_val')
+            if _ev:
+                gross_display = est_val_cell_html(_ev)
 
         _r_sc = deal['structure_class']
         _r_mf_attr, _r_carry_attr, _r_layers_attr = deal['management_fee'], deal['carry'], deal.get('layers') or ''
