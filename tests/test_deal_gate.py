@@ -1266,6 +1266,13 @@ class AccessDetailsRoute(unittest.TestCase):
                   "From: https://trades.graciagroup.com/deal/9?x=1", "Pipeline: https://app.pipelinecrm.com/people/302"):
             self.assertIn(s, text)
         self.assertNotIn("Review:", text)          # no brief URL/key env vars on trades
+        with mock.patch.dict(os.environ, {"VIEW_LINK_SECRET": VIEW_SECRET}):
+            tok, other = lf._dg_approve_token("Hold@z.com "), lf._dg_approve_token("other@z.com")
+        self.assertIn(f"Approve or decline: {lf.DG_APPROVE_URL}&t={tok}", text)
+        it = self.q()["items"]["hold@z.com"]
+        self.assertEqual(it["link_hash"], hashlib.sha256(tok.encode()).hexdigest())
+        self.assertNotIn(tok, json.dumps(self.q()))
+        self.assertNotEqual(tok, other)
         self.post(hold, self.fields("hold@z.com", now=t0 + 3600), now=t0 + 3600)
         self.assertEqual(len(SES.sent), 1)
         self.post(hold, self.fields("hold@z.com", now=t0 + 25 * 3600), now=t0 + 25 * 3600)
@@ -1599,6 +1606,7 @@ class IntermediaryAnswer(AccessDetailsRoute):
         self.assertTrue(all("custom_fields" not in c[2]["person"] for c in puts))   # no Investor Level
         self.assertFalse(any(c[1] == "/notes.json" for c in self.calls))
         self.assertEqual(SES.sent[0]["Message"]["Subject"]["Data"], "Access request (intermediary): Hal Hold")
+        self.assertNotIn("access-approve", SES.sent[0]["Message"]["Body"]["Text"]["Data"])
         self.assertIn("Accredited: Represents clients (broker, adviser or finder)",
                       SES.sent[0]["Message"]["Body"]["Text"]["Data"])
         body = page(hold)
@@ -1680,6 +1688,7 @@ class AutoApproveDomain(AccessDetailsRoute):
         self.assertIn("Auto-approved: email domain acme.vc matches Val Vouch "
                       "(https://app.pipelinecrm.com/people/402), Investor Level Substantive.", text)
         self.assertIn("Approval email to the requester: sent", text)
+        self.assertNotIn("access-approve", text)
         self.assertIn("Name: Hal Hold", text)
         self.assertIn(TERM, page({"gg_id": gg_id("rex@acme.vc")}))       # cleared now
 

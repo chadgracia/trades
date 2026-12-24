@@ -2032,7 +2032,23 @@ def _dg_auto_approve(email, pid, exclude_pids, d):
         return None
 
 
-def _dg_ad_email(s3, ses, email, d, pid, now, auto=None):
+# Approve / decline link in Chad's "Access request" email: opens daily-brief's
+# ?view=access-approve page for this one queue item. Only the token's hash is stored (on
+# the queue item, 'link_hash'); daily-brief checks it there, so no shared key is needed.
+DG_APPROVE_URL = "https://bddpwqsqvt32ritxpjqlqwhaim0ykbol.lambda-url.us-east-1.on.aws/?view=access-approve"
+
+
+def _dg_approve_token(email):
+    """Per-address link token ('' when VIEW_LINK_SECRET is not set). The same address
+    always gets the same token, so a repeat request never breaks an earlier email."""
+    secret = _dg_secret()
+    if not secret:
+        return ''
+    msg = "access-approve1:" + (email or '').strip().lower()
+    return hmac.new(secret.encode(), msg.encode(), hashlib.sha256).hexdigest()
+
+
+def _dg_ad_email(s3, ses, email, d, pid, now, auto=None, approve_token=''):
     """One email to Chad per address per 24 h (an auto-approval always sends, subject
     prefixed "Auto-approved: "). Never to the viewer."""
     key = f"{DG_REQUESTS_PREFIX}accessdetails/sent/{dg_email_tag(email)}.json"
@@ -2060,6 +2076,8 @@ def _dg_ad_email(s3, ses, email, d, pid, now, auto=None):
                       f"(https://app.pipelinecrm.com/people/{auto['pid']}), Investor Level {auto['level']}.",
                       "Investor Level set to Substantive. To reverse, change it in Pipeline.",
                       "Approval email to the requester: " + ("sent" if auto.get('emailed') else "NOT sent")]
+        elif approve_token:
+            lines += ["", f"Approve or decline: {DG_APPROVE_URL}&t={approve_token}"]
         base, bkey = os.environ.get('BRIEF_PAGE_URL', ''), os.environ.get('BRIEF_PAGE_KEY', '')
         if base and bkey:
             sep = '&' if '?' in base else '?'
@@ -2150,18 +2168,24 @@ def _dg_access_details(event, s3=None, ses=None, now=None):
         dg_mark_level([pid], DG_IL_SUBSTANTIVE)
         _dg_ad_email(s3, ses, email, d, pid, now, auto=auto)
         return _dg_sc_back(path, None, event)
+    approve_token = ''
     if d['accredited'] == 'intermediary':
         # Broker / adviser / finder: never the investor queue, never an Investor Level.
         saved = dg_queue_details(email, pid, d, 'intermediary', s3, now, section='intermediaries')
     else:
         reason = 'self-confirmed' if (d['accredited'] == 'yes' and (confirm or live)) else 'signup'
-        saved = dg_queue_details(email, pid, d, reason, s3, now)
+        approve_token = _dg_approve_token(email)
+        link = ({'link_hash': hashlib.sha256(approve_token.encode()).hexdigest(), 'link_at': d['details_at']}
+                if approve_token else {})
+        saved = dg_queue_details(email, pid, dict(d, **link), reason, s3, now)
+        if saved != 'saved':
+            approve_token = ''          # nothing stored, so the link could not work
     if saved != 'declined':
         url, ts = DG_SITE + path, stamp.strftime('%Y-%m-%d %H:%M:%S UTC')
         if pid and _dg_ad_pipeline(pid, d['first_name'], d['last_name'], d['accredited'],
                                    None if live else (pid in confirm), url, ts, ip):
             dg_mark_level([pid], DG_IL_SELF)
-        _dg_ad_email(s3, ses, email, d, pid, now)
+        _dg_ad_email(s3, ses, email, d, pid, now, approve_token=approve_token)
     return _dg_sc_back(path, [dg_ad_cookie(email, d['accredited'], now)], event)
 
 

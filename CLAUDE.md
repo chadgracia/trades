@@ -59,6 +59,10 @@
   complete the Investor Qualification Form so we can review your access. We'll email you once it's reviewed." (unsure), from the queue item (cached 60 s) or the `gg_ad` cookie (answer only, 7 d).
   The old `POST /?view=self-confirm` route still works; Self-Confirmed viewers without details see `DG_SC_THANKS_TEXT`.
   Previews: `&gate_preview=confirm` (form), `confirmed`, `details-yes`, `details-unsure`.
+- Approve link: Chad's "Access request" email (never intermediary / auto-approved ones) ends with "Approve or decline:"
+  -> daily-brief `?view=access-approve&t=<token>` (`_dg_approve_token`: HMAC with VIEW_LINK_SECRET, same per address).
+  Only sha256(token) is stored, as `link_hash` + `link_at` on the queue item. Opening it must never approve by itself
+  (mail scanners open links); the page's buttons POST.
 - Access queue `s3://full-pipeline-cache/deal-gate/queue.json` `{"items": {email: {email, person_id, reason,
   first_at, last_at}}, "declined": {email: iso}}`: written via the shared `dg_queue_add` / `dg_queue_signup` by
   trades (self-confirm; first gated grid load) AND CRMDealDetails (first gated deal-page load): switch ON, a
