@@ -61,12 +61,18 @@ class Base(unittest.TestCase):
         lf._PIPELINE_UPDATED_CACHE.update(ts=0.0, map={})
         lf._VIS_OVERRIDES_CACHE.update(ts=0.0, val=None)
         lf._TR_UNAVAILABLE_CACHE.update(ts=0.0, val=set())
+        lf._RS_CACHE.update(ts=0.0, val=None)
+        lf._RS_LIVE['val'] = {}
         lf._TR_UNAVAILABLE_CACHE.update(ts=1e18)   # transferability: no restrictions
+        lf._RS_CACHE.update(ts=0.0, val=None)
+        lf._RS_LIVE['val'] = {}
 
     def tearDown(self):
         lf._PIPELINE_UPDATED_CACHE.update(ts=0.0, map={})
         lf._VIS_OVERRIDES_CACHE.update(ts=0.0, val=None)
         lf._TR_UNAVAILABLE_CACHE.update(ts=0.0, val=None)
+        lf._RS_CACHE.update(ts=0.0, val=None)
+        lf._RS_LIVE['val'] = {}
 
     def s3(self, deals=DEALS, overrides=None, fail=()):
         objs = {(B, "deals.json"): {"deals": deals}}
@@ -123,6 +129,8 @@ class Filter(Base):
 
     def test_transferability_still_applies(self):
         lf._TR_UNAVAILABLE_CACHE.update(ts=1e18, val={"1"})
+        lf._RS_CACHE.update(ts=0.0, val=None)
+        lf._RS_LIVE['val'] = {}
         with self.s3():
             self.assertEqual([d["id"] for d in lf.tr_filter_deals(ROWS)], [2])
             self.assertEqual([d["id"] for d in lf.tr_filter_deals(ROWS, admin=True)], [2, 3, 4])

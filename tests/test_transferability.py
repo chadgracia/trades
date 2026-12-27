@@ -63,8 +63,9 @@ class FakeS3:
 
 
 def reset():
-    for c in (lf._TR_FIELD_CACHE, lf._TR_COMPANIES_CACHE, lf._TR_UNAVAILABLE_CACHE):
+    for c in (lf._TR_FIELD_CACHE, lf._TR_COMPANIES_CACHE, lf._TR_UNAVAILABLE_CACHE, lf._RS_CACHE):
         c.update(ts=0.0, val=None)
+    lf._RS_LIVE['val'] = {}
 
 
 class Rules(unittest.TestCase):

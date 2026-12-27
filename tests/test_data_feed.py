@@ -128,6 +128,8 @@ class Base(unittest.TestCase):
         lf._PIPELINE_UPDATED_CACHE.update(ts=0.0, map={})
         lf._VIS_OVERRIDES_CACHE.update(ts=0.0, val=None)
         lf._TR_UNAVAILABLE_CACHE.update(ts=1e18, val={"7"})     # deal 7 unavailable
+        lf._RS_CACHE.update(ts=0.0, val=None)
+        lf._RS_LIVE['val'] = {}
         lf._FEED_RAW_CACHE.update(ts=0.0, deals=None, companies=None)
         lf._FEED_RATE.clear()
         lf._FEED_SNAPSHOT_DONE.clear()
@@ -146,6 +148,8 @@ class Base(unittest.TestCase):
         lf._PIPELINE_UPDATED_CACHE.update(ts=0.0, map={})
         lf._VIS_OVERRIDES_CACHE.update(ts=0.0, val=None)
         lf._TR_UNAVAILABLE_CACHE.update(ts=0.0, val=None)
+        lf._RS_CACHE.update(ts=0.0, val=None)
+        lf._RS_LIVE['val'] = {}
         lf._FEED_RAW_CACHE.update(ts=0.0, deals=None, companies=None)
 
     def event(self, **qp):

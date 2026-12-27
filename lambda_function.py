@@ -4047,12 +4047,14 @@ def transferability_companies(field, s3=None, now=None):
     c = _TR_COMPANIES_CACHE
     if c['val'] is not None and now - c['ts'] < TR_DATA_TTL:
         return c['val']
-    out = {}
+    out, flagged = {}, {}
     try:
         raw = _tr_s3_json(s3 or boto3.client('s3'), TR_COMPANIES_KEY)
         recs = raw.get('companies') if isinstance(raw, dict) else raw
         for rec in recs or []:
             try:
+                if rs_flagged(rec.get('custom_fields')):
+                    flagged[int(rec['id'])] = rec.get('name') or ''
                 labels = transferability_labels(rec.get('custom_fields') or {}, field)
                 if labels:
                     out[int(rec['id'])] = {'name': rec.get('name'), 'labels': labels}
@@ -4062,6 +4064,7 @@ def transferability_companies(field, s3=None, now=None):
         logger.error(f"transferability: companies.json load failed; no restrictions: {e}")
         return c['val'] or {}
     c.update(ts=now, val=out)
+    _RS_LIVE['val'] = flagged
     return out
 
 
@@ -4080,6 +4083,67 @@ def tr_unavailable_ids_from_deals(deals, companies):
     return out
 
 
+# --- RMS Restricted (company) -----------------------------------------------
+# Companies flagged "Restricted" in the Pipeline company field RMS Restricted.
+# Their deals are hidden from every list and page for EVERYONE, admins included.
+# Two sources, either one is enough: the flag in companies.json (hourly, read in the
+# same pass as Transferability) and restricted-issuers.json (daily, built by daily-brief).
+# If neither can be read, the last list this container had stays in force.
+RS_FIELD = "custom_label_4011458"
+RS_OPTION = 7217010
+RS_LIST_KEY = "restricted-issuers.json"
+_RS_LIVE = {'val': {}}                 # filled while companies.json is parsed
+_RS_CACHE = {'ts': 0.0, 'val': None}
+
+
+def rs_flagged(company_cf):
+    """True when a company's custom_fields carry the Restricted option."""
+    return isinstance(company_cf, dict) and RS_OPTION in _tr_ids(company_cf.get(RS_FIELD))
+
+
+def restricted_companies(s3=None, now=None):
+    """{company_id(int): name} of RMS-restricted companies. Never raises."""
+    now = time.time() if now is None else now
+    c = _RS_CACHE
+    if c['val'] is not None and now - c['ts'] < TR_DATA_TTL:
+        return c['val']
+    out, ok = {}, False
+    try:
+        s3 = s3 or boto3.client('s3')
+        transferability_companies(transferability_field(s3=s3, now=now), s3=s3, now=now)
+        out.update(_RS_LIVE['val'])
+        ok = bool(_RS_LIVE['val'])
+    except Exception as e:
+        logger.error(f"restricted: companies.json check failed: {type(e).__name__}")
+    try:
+        for rec in (_tr_s3_json(s3, RS_LIST_KEY) or {}).get('companies') or []:
+            out.setdefault(int(rec['id']), rec.get('name') or '')
+        ok = True
+    except Exception as e:
+        logger.warning(f"restricted: {RS_LIST_KEY} not read: {type(e).__name__}")
+    if not ok:
+        out = c['val'] or {}
+    c.update(ts=now, val=out)
+    return out
+
+
+def restricted_names(s3=None, now=None):
+    """Lowercased names of the restricted companies."""
+    return {str(n).strip().lower() for n in restricted_companies(s3, now).values() if n}
+
+
+def rs_drop_by_name(deals):
+    """Drop list rows whose company name is restricted (rows missing from deals.json)."""
+    names = restricted_names()
+    if not names or not isinstance(deals, list):
+        return deals
+
+    def name(d):
+        co = d.get('company') if isinstance(d, dict) else None
+        return str((co.get('name') if isinstance(co, dict) else co) or '').strip().lower()
+    return [d for d in deals if name(d) not in names]
+
+
 def transferability_unavailable_ids(s3=None, now=None):
     """Set of deal ids (str) to hide from lists. Empty set on any failure."""
     now = time.time() if now is None else now
@@ -4090,12 +4154,14 @@ def transferability_unavailable_ids(s3=None, now=None):
         s3 = s3 or boto3.client('s3')
         field = transferability_field(s3=s3, now=now)
         companies = transferability_companies(field, s3=s3, now=now)
-        if not companies:
+        restricted = restricted_companies(s3=s3, now=now)
+        if not companies and not restricted:
             out = set()
         else:
             raw = _tr_s3_json(s3, TR_DEALS_KEY)
-            out = tr_unavailable_ids_from_deals(
-                raw.get('deals') if isinstance(raw, dict) else raw, companies)
+            raw_deals = raw.get('deals') if isinstance(raw, dict) else raw
+            out = tr_unavailable_ids_from_deals(raw_deals, companies)
+            out |= {str(d.get('id')) for d in raw_deals or [] if _tr_deal_company_id(d) in restricted}
     except Exception as e:
         logger.error(f"transferability: unavailable-deal scan failed; no restrictions: {e}")
         return c['val'] or set()
@@ -4115,6 +4181,7 @@ def tr_filter_deals(deals, admin=False):
         vis_hidden = visibility_hidden_ids()
         if vis_hidden:
             hidden = set(hidden) | vis_hidden
+    deals = rs_drop_by_name(deals)
     if not hidden:
         return deals
     return [d for d in deals if str(d.get('id')) not in hidden]
@@ -4368,6 +4435,11 @@ def _build_sitemap_xml():
     today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
     changed = False
     vis_hidden = visibility_hidden_ids()
+    try:
+        tr_hidden = transferability_unavailable_ids() if restricted_companies() else set()
+    except Exception:
+        tr_hidden = set()
+    rs_names = restricted_names()
     for key in [k for k in data['deals'] if str(k) in vis_hidden]:
         del data['deals'][key]   # Interested-only / Private: drop from served-deals.json
         changed = True
@@ -4380,13 +4452,14 @@ def _build_sitemap_xml():
         company = d.get('company')
         if isinstance(company, dict):
             company = company.get('name', '')
-        if _sitemap_excluded(company, d.get('name')):
+        if _sitemap_excluded(company, d.get('name')) or str(company or '').strip().lower() in rs_names:
             continue
         data['deals'][key] = {'updated': _sitemap_date(d.get('updated')) or today}
         changed = True
     if changed:
         _save_served_deals(s3, data)
-    rows = sorted(((k, (v or {}).get('updated') or today) for k, v in data['deals'].items()),
+    rows = sorted(((k, (v or {}).get('updated') or today) for k, v in data['deals'].items()
+                   if str(k) not in tr_hidden),
                   key=lambda r: r[1], reverse=True)[:SITEMAP_MAX_URLS]
     parts = ['<?xml version="1.0" encoding="UTF-8"?>',
              '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
@@ -5334,6 +5407,12 @@ def lambda_handler(event, context):
         if nm not in highlighted_set:     # don't demote a highlighted company
             non_highlighted_set.add(nm)
 
+    # RMS-restricted companies never appear as buttons, with or without deals.
+    _rs_names = restricted_names()
+    if _rs_names:
+        highlighted_set = {n for n in highlighted_set if str(n).strip().lower() not in _rs_names}
+        non_highlighted_set = {n for n in non_highlighted_set if str(n).strip().lower() not in _rs_names}
+
     # Companies that have ANY deal in the current book (buy or sell).
     _companies_with_deals = {deal['company'] for deal in deals if deal['company']}
     # Deal-less companies route to the web-bid form instead of filtering.
@@ -5370,6 +5449,15 @@ def lambda_handler(event, context):
     _is_admin = _admin_param_ok or _is_admin_key(_get_cookie(event, 'admin_key'))
     if dg_preview:
         _is_admin = False
+
+    # ?company=<restricted name> (old links, mailers): say so instead of an unfiltered grid.
+    _rs_banner_html = ''
+    if (query_params.get('company') or '').strip().lower() in _rs_names:
+        _rs_banner_html = ('<div class="restricted-banner" style="max-width:900px;margin:16px auto;padding:14px 18px;'
+                           'border:1px solid #b91c1c;border-left:4px solid #b91c1c;border-radius:6px;'
+                           'background:#fdf2f2;color:#7f1d1d;font-size:15px"><strong>'
+                           + html_mod.escape(query_params['company'].strip())
+                           + ' is restricted.</strong> Rainmaker Securities does not trade this company.</div>')
 
     _updated_map = _load_pipeline_updated_at()
     _vis_map = visibility_map_safe() if _is_admin else {}
@@ -6668,7 +6756,7 @@ def lambda_handler(event, context):
         </script>
     </head>
     <body>
-        {top_nav_html}
+        {top_nav_html}{_rs_banner_html}
 
         <div class="header">
             <div class="title-row">

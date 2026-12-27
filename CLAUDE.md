@@ -2,6 +2,9 @@
 
 - Always commit and push directly to `main`. Do not create review branches.
 
+## RMS Restricted companies (Dec 27 2026, Chad: can't be seen by anyone, admins included)
+- Pipeline company field RMS Restricted `custom_label_4011458` = `7217010`, read from companies.json (hourly, same pass as Transferability) plus `restricted-issuers.json` (daily, daily-brief). `tr_filter_deals` drops their deals for public AND admin, so the grid, both deal indexes and the feed follow; also dropped from the company buttons and the sitemap output (kept in served-deals.json). `?company=<restricted>` shows a "<name> is restricted" banner. Never print the full restricted list on a public page. Tests: `tests/test_restricted.py`.
+
 ## Unconfirmed rule (_load_pipeline_updated_at / _unconfirmed_since)
 - MUST stay identical to `unconfirmed_status()` in chadgracia/CRMDealDetails so the grid's
   amber clock and the deal page agree. Change both together.
