@@ -5898,7 +5898,8 @@ function cmpMoneyIn(t){
       rel:function(){return 'No last-round share price on file, so it can only be compared with other direct transfers.';},unconf:function(r){return r.unconf+'. Ask us if it’s still available.';}};
     $('cmp-off').innerHTML=res.off.length?'<h2>Not ranked</h2><ol class="cmp-list">'+res.off.map(function(o){return '<li class="cmp-row"><div class="cmp-main">'+name(o.r)+terms(o.r)+'<div class="cmp-note">'+esc(why[o.st](o.r))+'</div></div><div class="cmp-act">'+link(o.r,o.st==='price'?'Make a bid':o.st==='fees'?'Ask about fees':'View deal')+'</div></li>';}).join('')+'</ol>':'';
     var ours=on.filter(function(o){return !o.r.mine;}), t='';
-    if(!ours.length) t='None of our offers fit these settings. Try a different size, class or structure.';
+    if(!ours.length&&res.off.length&&res.off.every(function(o){return o.st==='unconf';})) t='None of these offers has been confirmed recently, so none is ranked. Ask us about any of them.';
+    else if(!ours.length) t='None of our offers fit these settings. Try a different size, class or structure.';
     else if(on[0].r.mine) t=on[0].r.name+' comes out ahead of our offers. Ask Chad to beat it.';
     else { var b=on[0], nx=on[1];
       t=(b.r.kind==='spv'?b.r.label:b.r.label+' transfer')+' comes out '+(nx?(nx.rank===1?'level with another offer':'best'):'as the only fit')+' for '+usd(s.amount)+' at a '+s.exit+'x exit in '+s.years+(s.years===1?' year':' years')+'.';
