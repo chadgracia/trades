@@ -110,6 +110,18 @@
 - trades-only: `POST /?view=view-link-request` (email-me-a-link, SES, limits in
   `full-pipeline-cache/deal-gate/requests/`), `POST /?view=self-confirm`, admin JSON `/?view=view-link`.
 
+## Compare offers (`/?view=compare[&company=<id or name>][&deal=<id>]`)
+- One page for SPV units and direct transfers, behind the deal gate. Not cleared = company name, gate box and fixed placeholders only; no
+  terms and no count. Fails closed (503) when deals, companies, visibility overrides or people-slim can't be read. noindex, no-store.
+- Shared block `cmp_*` between `# --- Compare offers (shared verbatim ...` and `# --- end compare offers shared block ---` is the same in trades
+  and CRMDealDetails (button only); change both together. Offers = live Sell deals (Inquiry, Firm, Matched, Confirm), SPV or Direct (never
+  forwards), not Private / Interested-only, not transfer-blocked, not restricted, not through a broker. Button and company list need `CMP_MIN_OFFERS` (2).
+- Ranking (in `CMP_JS`, between @@CORE_BEGIN / @@CORE_END, node-tested): money back / everything paid. Our commission goes on top (Blockbook's bands
+  and tier discounts) unless the entry price is a Gross price, which already includes it. Fee maths = Blockbook `compare_net_multiple`.
+- Never on the page: seller / firm names, deal value, partner fee. A buyer (or colleague) on a live introduction for the company sees no other offers.
+- Blockbook (syndicate-dash) sends signed-in buyers here; its own `?view=compare` is for sellers and admin.
+- `POST /?view=compare-beat`: cleared viewers only, one email to Chad, 5 per viewer per day, no Pipeline writes. Tests: `tests/test_compare.py`.
+
 ## Partner data feed (`?view=data-feed&token=`, `?view=data-feed-admin`)
 - Private CSV for approved data partners (PM Insights / MSCI template + DealID, DealURL). Handled at the top of
   `lambda_handler`, before the event log line. Tokens ONLY from env `DATA_FEED_TOKENS` (`{token: partner}`),

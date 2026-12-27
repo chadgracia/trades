@@ -314,6 +314,7 @@ def _people_slim_status_index():
         by_id = {}
         by_email = {}
         dg_by_id = {}
+        intermediary_ids = set()
         vouch_by_domain = {}
         field_counts = {"transactor": 0, "extra_email": 0, "partner_registered": 0}
         for p in (data.get("people") or []) if isinstance(data, dict) else []:
@@ -327,6 +328,8 @@ def _people_slim_status_index():
             dg_by_id[str(p["id"])] = _dg_person_slim(p, cf)
             vl = _cf_option_ids(cf.get(INVESTOR_LEVEL_FIELD))
             vt = _cf_option_ids(cf.get(DG_TRANSACTOR_FIELD))
+            if vt & CMP_INTERMEDIARY_IDS:
+                intermediary_ids.add(str(p["id"]))
             if dg_auto_can_vouch(vl, vt):
                 rec = dg_by_id[str(p["id"])]
                 for dom in {e.rsplit("@", 1)[1] for e in rec[4] if "@" in e}:
@@ -341,6 +344,7 @@ def _people_slim_status_index():
                 by_email.setdefault(em, set()).add(str(p["id"]))
         cache.update({"etag": etag or obj.get("ETag"), "checked_at": now, "by_id": by_id,
                       "by_email": by_email, "dg_by_id": dg_by_id, "dg_vouch_by_domain": vouch_by_domain,
+                      "intermediary_ids": intermediary_ids,
                       "dg_field_counts": field_counts,
                       "last_modified": head.get("LastModified") or obj.get("LastModified")})
         return by_id
@@ -5010,6 +5014,921 @@ def data_feed_admin_response(event, s3=None, now=None):
 # --- end partner data feed ---
 
 
+# RMS disclosure at the foot of the grid and the Compare page (exact wording, never edit).
+DISCLAIMER_HTML = """
+            <p>DISCLOSURE: Chad Gracia (“Gracia”) is a principal of The Gracia Group, LLC (“Gracia Group”) and a registered agent of Rainmaker Securities, LLC (“RMS”). Gracia Group is a consulting firm and outside business activity of Gracia. Gracia Group is not affiliated with RMS. Rainmaker Securities, LLC (“RMS”) is a FINRA registered broker-dealer and SIPC member. Find this broker-dealer and its agents on BrokerCheck. Our relationship summary can be found on the RMS website.</p>
+            <p>RMS is engaged by its clients to make referrals to buyers or sellers of private securities (“Securities”). If such client closes a Securities transaction with a buyer or seller so referred, RMS is entitled to a success fee from the client. Such success fee may be in the form of cash or in warrants to purchase securities of the client or client's affiliate. RMS or RMS representatives may hold equity in its issuer clients or in the issuers of securities purchased or sold by the parties to a transaction.</p>
+            <p>This communication is confidential and is addressed only to its intended recipient. This communication does not represent an offer or solicitation to buy or sell Securities. Such an offer must be made via definitive legal documentation by the seller of securities.</p>
+            <p>Investments in the Securities are speculative and involve a high degree of risk. An investor in the Securities should have little to no need for liquidity in the foreseeable future and have sufficient finances to withstand the loss of the entire investment.</p>
+            <p>RMS does not recommend the purchase or sale of Securities. Potential buyers or sellers of the Securities should seek professional counsel prior to entering into any transaction.</p>
+            <p>Chad Gracia is a registered agent of Rainmaker Securities, LLC (“RMS”) and a principal of Gracia Group. RMS is a FINRA registered broker-dealer and SIPC member. Find RMS and its agents on BrokerCheck. The RMS relationship summary can be found on the RMS website.  RMS is not an affiliate of Gracia Group. All securities transactions conducted by Chad Gracia will be conducted via RMS.</p>
+        """
+# Top nav + deal switcher styles (grid and Compare page).
+PAGE_NAV_CSS = """            .topnav {
+                display: flex;
+                align-items: center;
+                flex-wrap: nowrap;
+                gap: 12px;
+                padding: 10px 0;
+                margin-bottom: 10px;
+                border-bottom: 1px solid #ddd;
+            }
+            .nav-brand {
+                display: inline-block;
+                background-color: #eef2f6;
+                border: 1px solid #d7dee6;
+                border-radius: 999px;
+                padding: 7px 11px;
+                font-size: 13.5px;
+                font-weight: 700;
+                color: var(--accent, #3d5a73);
+                text-decoration: none;
+                white-space: nowrap;
+                flex-shrink: 0;
+            }
+            .nav-tabs {
+                display: flex;
+                align-items: center;
+                flex-wrap: nowrap;
+                gap: 6px;
+                flex: 1;
+                min-width: 0;
+            }
+            .nav-tab {
+                display: inline-block;
+                background-color: #fff;
+                border: 1px solid #ddd;
+                border-radius: 999px;
+                padding: 7px 11px;
+                font-size: 13.5px;
+                font-weight: 600;
+                color: var(--ink);
+                text-decoration: none;
+                white-space: nowrap;
+            }
+            /* Allow wrapping below 1080px. The one-row nav (admin search icon + 2-digit auction count) needs ~954px, so it wraps only when it must. */
+            @media (max-width: 1080px) {
+                .topnav {
+                    flex-wrap: wrap;
+                }
+                .nav-tabs {
+                    flex-wrap: wrap;
+                    min-width: auto;
+                }
+            }
+            .nav-addorder {
+                flex-shrink: 0;
+            }
+            .nav-tab:hover {
+                background-color: #f0f0f0;
+            }
+            .nav-tab-active,
+            .nav-tab-active:hover {
+                background-color: #1a1a1a;
+                border-color: #1a1a1a;
+                color: #fff;
+            }
+            .nav-tab-disabled {
+                color: #999;
+                cursor: default;
+            }
+            .nav-tab-disabled:hover {
+                background-color: #fff;
+            }
+            .btn.nav-signin {
+                background-color: #fff;
+                color: var(--ink);
+                border: 1px solid #ddd;
+                border-radius: 999px;
+                padding: 8px 16px;
+                font-size: 14px;
+                font-weight: 600;
+                white-space: nowrap;
+                margin-bottom: 0;
+                margin-left: auto;
+            }
+            .btn.nav-signin:hover {
+                background-color: #f0f0f0;
+            }
+            .nav-icon-btn {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 34px;
+                height: 34px;
+                background-color: #fff;
+                border: 1px solid #ddd;
+                border-radius: 999px;
+                color: var(--ink);
+                cursor: pointer;
+                padding: 0;
+            }
+            .nav-icon-btn:hover {
+                background-color: #f0f0f0;
+            }
+            .deal-switcher-overlay {
+                display: none;
+                position: fixed;
+                top: 0;
+                left: 0;
+                width: 100%;
+                height: 100%;
+                background-color: rgba(0,0,0,0.5);
+                z-index: 2000;
+                padding-top: 12vh;
+            }
+            .deal-switcher-overlay.show {
+                display: block;
+            }
+            .deal-switcher-box {
+                background-color: #fff;
+                margin: 0 auto;
+                width: 90%;
+                max-width: 560px;
+                border-radius: 8px;
+                box-shadow: 0 8px 30px rgba(0,0,0,0.25);
+                overflow: hidden;
+                font-family: Arial, sans-serif;
+            }
+            .deal-switcher-input {
+                width: 100%;
+                box-sizing: border-box;
+                border: none;
+                border-bottom: 1px solid #ddd;
+                padding: 16px 18px;
+                font-size: 16px;
+                font-family: inherit;
+                outline: none;
+            }
+            .deal-switcher-results {
+                max-height: 50vh;
+                overflow-y: auto;
+            }
+            .deal-switcher-row {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                padding: 10px 18px;
+                cursor: pointer;
+                font-size: 14px;
+                color: #333;
+            }
+            .deal-switcher-row.active {
+                background-color: #f0f4f8;
+            }
+            .deal-switcher-label {
+                flex: 1;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+            .deal-switcher-copy {
+                flex-shrink: 0;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                width: 26px;
+                height: 26px;
+                background: none;
+                border: none;
+                border-radius: 4px;
+                cursor: pointer;
+                color: #666;
+                padding: 0;
+            }
+            .deal-switcher-copy:hover {
+                background-color: #e2e6ea;
+                color: #333;
+            }
+            .deal-switcher-copy svg {
+                width: 14px;
+                height: 14px;
+                fill: none;
+                stroke: currentColor;
+                stroke-width: 1.3;
+            }
+            .deal-switcher-empty {
+                padding: 16px 18px;
+                color: #888;
+                font-size: 14px;
+            }
+            .navacct {
+                position: relative;
+                margin-left: auto;
+            }
+            .navacct-trigger {
+                display: inline-block;
+                background-color: #fff;
+                border: 1px solid #ddd;
+                border-radius: 999px;
+                padding: 8px 16px;
+                font-size: 14px;
+                font-weight: 600;
+                color: var(--ink);
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            .navacct-trigger:hover {
+                background-color: #f0f0f0;
+            }
+            .navacct-menu {
+                display: none;
+                position: absolute;
+                right: 0;
+                top: 100%;
+                margin-top: 6px;
+                background: #fff;
+                border-radius: 6px;
+                box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+                min-width: 220px;
+                padding: 6px 0;
+                z-index: 50;
+            }
+            .navacct:hover .navacct-menu, .navacct:focus-within .navacct-menu {
+                display: block;
+            }
+            .navacct-item {
+                display: block;
+                padding: 9px 16px;
+                font-size: 13px;
+                color: var(--ink);
+                text-decoration: none;
+                white-space: nowrap;
+            }
+            .navacct-item:hover {
+                background: #f4f4f4;
+            }
+"""
+GA_HEAD_SNIPPET = """<script async src="https://www.googletagmanager.com/gtag/js?id=G-L9JN3TRR2S"></script>
+<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','G-L9JN3TRR2S');</script>"""
+
+
+# --- Compare offers (shared verbatim: chadgracia/trades and chadgracia/CRMDealDetails) ---
+# Which live sell offers in a company can be compared. trades renders the page
+# (/?view=compare&company=<id>); CRMDealDetails only decides whether to show its button.
+# Same qualifying rules as Blockbook's Compare SPVs, plus direct transfers.
+CMP_MIN_OFFERS = 2               # the button and the company list need at least this many
+CMP_SIDE_FIELD, CMP_SELL = "custom_label_1958", "5011675"
+CMP_STRUCTURE_FIELD, CMP_FUND, CMP_DIRECT = "custom_label_3064360", "5077906", "6250090"
+CMP_LAYERS_FIELD = "custom_label_3938743"
+CMP_LAYERS = {"7000228": "Single layer", "7000229": "2-layer", "7000230": "3-layer"}
+CMP_CP_DIRECT_FIELD, CMP_CP_DIRECT_NO = "custom_label_3065662", "5080987"
+CMP_LIVE_STAGES = frozenset({"2109142", "111800", "2381534", "2388323"})   # Inquiry, Firm, Matched, Confirm
+CMP_INTERMEDIARY_IDS = frozenset({"6577160", "6888332", "6888333"})        # broker Transactor Types
+
+
+def cmp_stage(deal):
+    st = deal.get("deal_stage")
+    sid = st.get("id") if isinstance(st, dict) else None
+    return str(sid if sid not in (None, "") else deal.get("deal_stage_id") or "")
+
+
+def cmp_company_id(deal):
+    cid = deal.get("company_id")
+    if cid in (None, "") and isinstance(deal.get("company"), dict):
+        cid = deal["company"].get("id")
+    return "" if cid in (None, "") else str(cid)
+
+
+def cmp_people(deal):
+    """Ids (str) of everyone linked to a deal."""
+    raw = list(deal.get("people") or []) or list(deal.get("person_ids") or [])
+    pc = deal.get("primary_contact")
+    raw += [deal.get("primary_contact_id"), pc if isinstance(pc, dict) else None]
+    ids = ((p.get("id") if isinstance(p, dict) else p) for p in raw)
+    return {str(i) for i in ids if i not in (None, "")}
+
+
+def cmp_kind(cf):
+    """'spv' | 'direct' | '' (forwards and unknown structures are not compared)."""
+    s = _cf_option_ids(cf.get(CMP_STRUCTURE_FIELD))
+    if CMP_FUND in s or _cf_option_ids(cf.get(CMP_LAYERS_FIELD)) & set(CMP_LAYERS):
+        return "spv"
+    return "direct" if CMP_DIRECT in s else ""
+
+
+def cmp_offers(deals, hidden_ids, intermediary_ids):
+    """{company id: [raw deals]} of comparable offers, deals sorted by id. hidden_ids =
+    deal ids no buyer may see (Private / Interested-only, transfer-blocked, restricted);
+    intermediary_ids = people whose deals come through a broker (left out)."""
+    out = {}
+    for d in deals or []:
+        if not isinstance(d, dict) or d.get("is_archived") or str(d.get("id")) in hidden_ids:
+            continue
+        cf = d.get("custom_fields")
+        if not isinstance(cf, dict) or CMP_SELL not in _cf_option_ids(cf.get(CMP_SIDE_FIELD)):
+            continue
+        if cmp_stage(d) not in CMP_LIVE_STAGES or not cmp_kind(cf) or not cmp_company_id(d):
+            continue
+        if CMP_CP_DIRECT_NO in _cf_option_ids(cf.get(CMP_CP_DIRECT_FIELD)) or cmp_people(d) & intermediary_ids:
+            continue
+        out.setdefault(cmp_company_id(d), []).append(d)
+    for rows in out.values():
+        rows.sort(key=lambda d: (len(str(d.get("id"))), str(d.get("id"))))
+    return out
+# --- end compare offers shared block ---
+
+
+# --- Compare offers page (trades-only): /?view=compare[&company=<id or name>][&deal=<id>] ---
+# One page for SPV units and direct transfers. Behind the deal gate: a viewer who is not
+# cleared gets the company name, the gate box and fixed placeholders, never a term or a
+# count. Fails closed: if visibility, broker or restriction data can't be read, no offers.
+# Never on the page: seller or firm names, deal value (our commission), partner fee.
+CMP_BANDS = ((1_000_000, 5.0), (5_000_000, 4.0), (10_000_000, 3.5), (None, 2.5))   # RMS commission, % (Blockbook's schedule)
+CMP_TIERS = (("Standard", 0), ("Preferred", 10), ("Gold", 15), ("Platinum", 20))   # % off the commission rate
+CMP_NET_FIELD, CMP_GROSS_FIELD = "custom_label_3064369", "custom_label_3064339"
+CMP_MIN_FIELD, CMP_MAX_FIELD = "custom_label_3065488", "custom_label_3064645"
+CMP_UPFRONT_FIELD, CMP_MGMT_FIELD, CMP_CARRY_FIELD = "custom_label_3940560", "custom_label_3940558", "custom_label_3940559"
+CMP_CLASS_FIELD = "custom_label_3064330"
+CMP_CLASSES = {"5077831": "Common", "5077834": "Preferred", "5077912": "Mixed", "5077915": "Any class"}
+CMP_EXEMPTION_FIELD = "custom_label_4006089"
+CMP_EXEMPTIONS = {"7200027": "3(c)(1)", "7200028": "3(c)(7)"}
+CMP_ROLE_NEW = "7020357"          # GP, syndicating a new allocation: valuation is the round estimate
+CMP_AGREEMENT_FIELD, CMP_AGREEMENT_SIGNED = "custom_label_3714334", {"6354277", "6354274"}
+CMP_LR_PPS_FIELD, CMP_LR_VAL_FIELD = "custom_label_3064363", "custom_label_3790429"   # company; $ and $B
+CMP_BUY = "5077819"
+CMP_INTRO_FIELD = "custom_label_4008329"
+CMP_INTRO_ACTIVE = {"7207579", "7207580", "7207581", "7207582", "7207583", "7207584"}   # Introduced .. Wired, Stalled
+CMP_BEATS_PER_DAY = 5
+
+
+class CmpUnavailable(Exception):
+    pass
+
+
+def cmp_num(cf, field, positive=False):
+    """Number in a custom field, else None. An explicit 0 counts unless positive."""
+    v = _cf_scalar(cf, field)
+    if isinstance(v, dict):
+        v = v.get("value") or v.get("amount") or v.get("number")
+    try:
+        n = float(str(v).replace(",", "").replace("$", "").replace("%", "").strip())
+    except (TypeError, ValueError):
+        return None
+    if n != n or n in (float("inf"), float("-inf")) or n < 0 or (positive and n == 0):
+        return None
+    return n
+
+
+def cmp_load():
+    """({company id: [deals]}, {deal id: raw}, companies, restricted {id: name}). Raises
+    CmpUnavailable when anything that decides what a buyer may see can't be read."""
+    try:
+        raw, companies = _feed_raw_maps()
+        overrides = _load_visibility_overrides()
+        restricted = cmp_restricted(companies)
+    except Exception as e:
+        raise CmpUnavailable(type(e).__name__)
+    if dg_people() is None or _people_slim_cache.get("intermediary_ids") is None:
+        raise CmpUnavailable("people index")
+    if not companies:
+        raise CmpUnavailable("companies")
+    hidden = set(transferability_unavailable_ids())
+    for did, d in raw.items():
+        vis = overrides.get(did)
+        if vis is None:
+            vis = vis_normalize(_cf_scalar(d.get("custom_fields") or {}, VISIBILITY_FIELD))
+        if vis in VIS_HIDDEN_FROM_LISTS or cmp_company_id(d) in restricted:
+            hidden.add(did)
+    offers = cmp_offers(raw.values(), hidden, _people_slim_cache["intermediary_ids"])
+    offers = {c: v for c, v in offers.items() if not cmp_company_name(c, companies).endswith("$")}
+    return offers, raw, companies, restricted
+
+
+def cmp_restricted(companies):
+    """{company id (str): name}: the shared restricted list plus the flag on the company itself."""
+    out = {str(k): v for k, v in restricted_companies().items()}
+    out.update({str(k): c.get("name") or "" for k, c in companies.items() if rs_flagged(c.get("custom_fields"))})
+    return out
+
+
+def cmp_company_name(cid, companies):
+    try:
+        return str((companies.get(int(cid)) or {}).get("name") or "").strip()
+    except (TypeError, ValueError):
+        return ""
+
+
+def cmp_find_company(param, companies):
+    """Company id (str) for ?company=<id or exact name>, else ''."""
+    p = " ".join(str(param or "").split())
+    if p.isdigit():
+        return p if int(p) in companies else ""
+    low = p.lower()
+    return next((str(cid) for cid, c in companies.items() if low and str(c.get("name") or "").strip().lower() == low), "")
+
+
+def cmp_ref_valuation(vals):
+    """Valuation the exit multiples apply to: the most common one offered (ties: lowest)."""
+    vals = [round(v, 4) for v in vals if v]
+    return max(sorted(set(vals)), key=vals.count) if vals else None
+
+
+def cmp_rows(deals, company):
+    """(rows for the page's script, reference valuation in $B or None). Valuation: an SPV's
+    Est. Valuation, else its price against the last round; a direct offer's price against
+    the last round, else Est. Valuation. A gross price already includes our commission."""
+    ccf = (company or {}).get("custom_fields") or {}
+    pps, lrv = cmp_num(ccf, CMP_LR_PPS_FIELD, True), cmp_num(ccf, CMP_LR_VAL_FIELD, True)
+    updated_map = _load_pipeline_updated_at()
+    rows, spv_n, dir_n = [], 0, 0
+    for d in deals:
+        cf = d["custom_fields"]
+        kind = cmp_kind(cf)
+        if kind == "spv":
+            spv_n += 1
+            label = f"SPV {spv_n}"
+        else:
+            dir_n += 1
+            label = f"Direct {dir_n}"
+        net, gross = cmp_num(cf, CMP_NET_FIELD, True), cmp_num(cf, CMP_GROSS_FIELD, True)
+        est = cmp_num(cf, EST_VAL_FIELD, True)
+        if kind == "spv":
+            price, basis = (net, "net") if net else (gross, "gross") if gross else (None, "")
+        else:
+            price, basis = (gross, "gross") if gross else (net, "net") if net else (None, "")
+        from_price = price / pps * lrv if price and pps and lrv else None
+        val = (est or from_price) if kind == "spv" else (from_price or est)
+        used_price = bool(val) and val is from_price
+        up, mg, ca = (cmp_num(cf, f) for f in (CMP_UPFRONT_FIELD, CMP_MGMT_FIELD, CMP_CARRY_FIELD))
+        blanks = sum(x is None for x in (up, mg, ca))
+        layers = _cf_option_ids(cf.get(CMP_LAYERS_FIELD))
+        cls = next((CMP_CLASSES[i] for i in sorted(_cf_option_ids(cf.get(CMP_CLASS_FIELD))) if i in CMP_CLASSES), "")
+        rows.append({
+            "id": str(d.get("id")), "label": label, "kind": kind, "cls": cls,
+            "price": round(price, 2) if price else None, "basis": basis, "val": val,
+            "round": kind == "spv" and CMP_ROLE_NEW in _cf_option_ids(cf.get(SELLER_ROLE_FIELD)),
+            # Commission goes on top unless the entry price already includes it.
+            "comm": not (basis == "gross" and (used_price or (kind == "direct" and not val))),
+            "up": up if kind == "spv" else 0, "mg": mg if kind == "spv" else 0, "ca": ca if kind == "spv" else 0,
+            "fees": "" if kind == "direct" or not blanks else "none" if blanks == 3 else "partial",
+            "min": cmp_num(cf, CMP_MIN_FIELD, True), "max": cmp_num(cf, CMP_MAX_FIELD, True),
+            "layers": next((CMP_LAYERS[i] for i in sorted(layers) if i in CMP_LAYERS), ""),
+            "ex": next((CMP_EXEMPTIONS[i] for i in _cf_option_ids(cf.get(CMP_EXEMPTION_FIELD)) if i in CMP_EXEMPTIONS), "")
+                  if kind == "spv" else "",
+            "unconf": _unconfirmed_since(d.get("id"), updated_map) or "",
+            "bsa": not (_cf_option_ids(cf.get(CMP_AGREEMENT_FIELD)) & CMP_AGREEMENT_SIGNED),
+            "rel": False,
+        })
+    ref = (cmp_ref_valuation([r["val"] for r in rows if not r["unconf"]])
+           or cmp_ref_valuation([r["val"] for r in rows]) or lrv)
+    # Priced direct offers with no last-round share price: comparable with each other
+    # by price alone, never with an SPV.
+    loose = [r for r in rows if r["kind"] == "direct" and r["price"] and not r["val"]]
+    base = min((r["price"] for r in loose), default=None)
+    for r in loose:
+        r["rel"], r["val"] = True, (ref or 1.0) * r["price"] / base
+    return rows, ref
+
+
+def cmp_viewer_pids(event):
+    """Pipeline people (str ids) behind this request: signed-in email and personal link."""
+    people = dg_people()
+    if people is None:
+        raise CmpUnavailable("people index")
+    email = (_read_identity_email(event) or "").strip().lower()
+    pids = {str(p) for p in (people[0].get(email) or ())} if email else set()
+    vp = dg_view_pid(event)
+    return pids | ({str(vp)} if vp else set())
+
+
+def cmp_live_intro(raw_deals, cid, pids):
+    """True when the viewer (or a colleague at the same company) is the buyer on a live
+    introduction for this company: they may not shop the other offers meanwhile."""
+    if not pids:
+        return False
+    recs = (dg_people() or ({}, {}, None))[1]
+    firms = {(recs.get(p) or ("",) * 4)[3].strip().lower() for p in pids} - {""}
+
+    def mine(p):
+        return p in pids or (recs.get(p) or ("",) * 4)[3].strip().lower() in firms
+    mine_deals = [d for d in raw_deals if cmp_company_id(d) == cid and isinstance(d.get("custom_fields"), dict)
+                  and any(mine(p) for p in cmp_people(d))]
+    selling = any(CMP_SELL in _cf_option_ids(d["custom_fields"].get(CMP_SIDE_FIELD)) for d in mine_deals)
+    for d in mine_deals:
+        cf = d["custom_fields"]
+        if (CMP_BUY not in _cf_option_ids(cf.get(CMP_SIDE_FIELD)) or d.get("is_archived")
+                or not _cf_option_ids(cf.get(CMP_INTRO_FIELD)) & CMP_INTRO_ACTIVE):
+            continue
+        pc = d.get("primary_contact_id") or (d.get("primary_contact") or {}).get("id")
+        if mine(str(pc)) if pc else not selling:
+            return True
+    return False
+
+
+def _cmp_page(event, title, body, is_admin, status=200):
+    ga = '' if is_admin else GA_HEAD_SNIPPET
+    page = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">{ga}
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>{html_mod.escape(title)}</title>
+<link rel="icon" type="image/png" href="https://pre-ipo.graciagroup.com/favicon.png">
+<link rel="stylesheet" href="https://s3.us-east-1.amazonaws.com/main.css/master.css">
+<style>body{{max-width:1200px;margin:0 auto;padding:20px}}
+{PAGE_NAV_CSS}{CMP_CSS}</style></head><body>
+{_render_top_nav(event, is_admin)}
+<main class="cmp">{body}</main>
+<hr><div id="disclaimer">{DISCLAIMER_HTML}</div>
+{_render_deal_switcher_modal(is_admin)}
+</body></html>"""
+    return {'statusCode': status, 'body': page,
+            'headers': {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store',
+                        'X-Robots-Tag': 'noindex'}}
+
+
+def _cmp_message(event, name, text, is_admin, extra='', status=200):
+    esc = html_mod.escape
+    title = f"Compare {name} offers" if name else "Compare offers"
+    return _cmp_page(event, title, f'<h1>{esc(title)}</h1><p class="cmp-lead">{esc(text)}</p>{extra}', is_admin, status)
+
+
+def compare_page(event):
+    qp = event.get('queryStringParameters') or {}
+    is_admin = _dg_is_admin(event)
+    gated, state, preview = dg_decide(event, qp, is_admin)
+    if preview:
+        is_admin = False
+    if gated:
+        logger.info(f"deal-gate: terms withheld ({state})")
+        if state == 'pending' and not preview:
+            dg_queue_signup(event)
+    esc = html_mod.escape
+    all_link = '<p><a class="cmp-btn" href="/?view=compare">Compare another company</a></p>'
+    try:
+        if gated:       # company names only: no deal or people data is read for the page
+            try:
+                offers, raw, companies = {}, {}, _feed_raw_maps()[1]
+                restricted = cmp_restricted(companies)
+            except Exception as e:
+                raise CmpUnavailable(type(e).__name__)
+        else:
+            offers, raw, companies, restricted = cmp_load()
+        param = (qp.get('company') or '').strip()
+        cid = cmp_find_company(param, companies) if param else ''
+        name = cmp_company_name(cid, companies) if cid else ''
+        if cid and (cid in restricted or name.lower() in restricted_names()):
+            return _cmp_message(event, name, "This company is restricted. No offers are shown.", is_admin, all_link)
+        if param and not cid:
+            return _cmp_message(event, '', "We couldn't find that company.", is_admin, all_link, 404)
+        pids = set() if (is_admin or preview or gated) else cmp_viewer_pids(event)
+        if gated:
+            tok = dg_box_token(event, preview, qp) if state in ('pending', 'blocked') else None
+            box = dg_gate_box(state, DG_SITE + dg_current_path(event, '/'), tok)
+            ph = ''.join(f'<li class="cmp-row"><div class="cmp-rank">{i}</div><div class="cmp-main"><b>{dg_ph("Offer")}</b>'
+                         f'<div class="cmp-terms">{dg_ph("Xxxxxx xxxx xxxxxx")}</div></div>'
+                         f'<div class="cmp-fig"><strong>{dg_ph("0.00x")}</strong></div></li>' for i in (1, 2, 3))
+            h = f"Compare {name} offers" if name else "Compare offers"
+            return _cmp_page(event, h, f'<h1>{esc(h)}</h1><p class="cmp-lead">SPVs and direct transfers side by side, '
+                             f'with every fee counted.</p>{box}<ol class="cmp-list" aria-hidden="true">{ph}</ol>', False)
+        if not cid:
+            items = sorted(((cmp_company_name(c, companies), c, v) for c, v in offers.items() if len(v) >= CMP_MIN_OFFERS),
+                           key=lambda t: t[0].lower())
+
+            def counts(v):
+                s = sum(cmp_kind(d["custom_fields"]) == "spv" for d in v)
+                n = len(v) - s
+                return " · ".join(x for x in (f"{s} SPV{'s' * (s != 1)}" if s else "", f"{n} direct" if n else "") if x)
+            lis = ''.join(f'<li data-n="{esc(n.lower(), quote=True)}"><a href="/?view=compare&amp;company={c}">'
+                          f'<b>{esc(n)}</b><span>{counts(v)}</span></a></li>' for n, c, v in items if n)
+            return _cmp_page(event, "Compare offers", '<h1>Compare offers</h1><p class="cmp-lead">Companies with more than '
+                             'one live offer. Pick one to see which works out best for your size.</p>'
+                             '<input id="cmp-find" type="search" placeholder="Find a company" aria-label="Find a company">'
+                             f'<ul class="cmp-index">{lis}</ul><script>{CMP_INDEX_JS}</script>', is_admin)
+        if cmp_live_intro(raw.values(), cid, pids):
+            return _cmp_message(event, name, f"You're already in a deal on {name}. Other offers are hidden while it's in "
+                                "progress. Contact Chad about your current deal.", is_admin, all_link)
+        deals = offers.get(cid) or []
+        if not deals:
+            return _cmp_message(event, name, "There are no live offers to compare right now.", is_admin, all_link)
+        rows, ref = cmp_rows(deals, companies.get(int(cid)))
+    except CmpUnavailable as e:
+        logger.error(f"compare: unavailable ({e})")
+        return _cmp_message(event, '', "Offers are being updated. Please check back shortly.", is_admin, '', 503)
+    here = str(qp.get('deal') or '')
+    data = {"rows": rows, "ref": ref, "company": cid, "bands": CMP_BANDS, "tiers": CMP_TIERS,
+            "deal": here if any(r["id"] == here for r in rows) else ""}
+    blob = json.dumps(data).replace("<", "\\u003c").replace("\u2028", "").replace("\u2029", "")
+    body = (CMP_BODY_HTML.replace("__NAME__", esc(name))
+            + f'<script type="application/json" id="cmp-data">{blob}</script><script>{CMP_JS}</script>')
+    return _cmp_page(event, f"Compare {name} offers", body, is_admin)
+
+
+def compare_beat(event, s3=None, ses=None, now=None):
+    """POST /?view=compare-beat: a cleared viewer asks Chad to beat an outside offer. One
+    plain email to Chad, at most CMP_BEATS_PER_DAY per viewer per day. Writes nothing to
+    Pipeline."""
+    now = time.time() if now is None else now
+    if not _dg_same_site(event):
+        return _dg_json(403, {'error': 'Forbidden'})
+    is_admin = _dg_is_admin(event)
+    if dg_decide(event, {}, is_admin)[0]:
+        return _dg_json(403, {'error': 'Forbidden'})
+    p = _dg_body_params(event)
+    fields = {}
+    for k, cap in (('up', 50), ('mg', 50), ('ca', 50), ('cm', 50), ('val', 100000), ('amount', 1e10), ('exit', 1000), ('years', 100)):
+        n = cmp_num({'x': p.get(k)}, 'x')
+        if n is None and p.get(k) not in (None, '', 'null') or (n is not None and n > cap):
+            return _dg_json(400, {'error': 'Please check the numbers.'})
+        fields[k] = n
+    name = dg_clean_field(p.get('name'), 40)
+    if not name:
+        return _dg_json(400, {'error': 'Please name the offer.'})
+    try:
+        offers, raw, companies, restricted = cmp_load()
+        cid = cmp_find_company(p.get('company'), companies)
+        if cid not in offers or cid in restricted:
+            return _dg_json(404, {'error': 'No live offers for this company.'})
+        pids = set() if is_admin else cmp_viewer_pids(event)
+        if cmp_live_intro(raw.values(), cid, pids):
+            return _dg_json(409, {'error': "You're already in a deal on this company. Contact Chad about it."})
+    except CmpUnavailable:
+        return _dg_json(503, {'error': 'Could not send right now. Please try again.'})
+    email = _read_identity_email(event) or ''
+    who = 'admin' if is_admin else (email or ','.join(sorted(pids)))
+    if not who:
+        return _dg_json(403, {'error': 'Please sign in first.'})
+    s3 = s3 or boto3.client('s3')
+    day = datetime.fromtimestamp(now, timezone.utc).strftime('%Y%m%d')
+    if not _dg_rate_hit(s3, f"{DG_REQUESTS_PREFIX}comparebeat/{day}/{_dg_hash(who)}.json", CMP_BEATS_PER_DAY):
+        return _dg_json(429, {'error': 'Already sent. Chad will be in touch.'})
+    recs = dg_people()[1]
+    co = cmp_company_name(cid, companies)
+
+    def show(k, unit):
+        return "not given" if fields[k] is None else f"{fields[k]:g}{unit}"
+    lines = [f"Buyer: {', '.join(recs[x][2] for x in sorted(pids) if x in recs) or who}"]
+    if email:
+        lines.append(f"Email: {email}")
+    lines += [f"Pipeline: https://app.pipelinecrm.com/people/{x}" for x in sorted(pids)]
+    lines += ["", "OUTSIDE OFFER (entered by the buyer, not verified)", f"Name: {name}",
+              f"Upfront {show('up', '%')} / management {show('mg', '%')} a year / carry {show('ca', '%')}",
+              f"Their broker's commission: {show('cm', '%')}",
+              f"Valuation: {'same as ours' if fields['val'] is None else '$%gB' % fields['val']}",
+              "", f"Compared at ${fields['amount'] or 0:,.0f}, {fields['exit'] or 0:g}x exit, {fields['years'] or 0:g} years.",
+              f"Compare page: {DG_SITE}/?view=compare&company={cid}"]
+    try:
+        (ses or boto3.client('ses', region_name='us-east-1')).send_email(
+            Source=DG_EMAIL_FROM, Destination={'ToAddresses': [DG_EMAIL_REPLY_TO]},
+            Message={'Subject': {'Data': f"{co}: buyer asks you to beat outside terms", 'Charset': 'UTF-8'},
+                     'Body': {'Text': {'Data': "\n".join(lines) + "\n", 'Charset': 'UTF-8'}}})
+    except Exception as e:
+        logger.warning(f"compare: beat email failed ({type(e).__name__})")
+        return _dg_json(502, {'error': 'Could not send right now. Please try again.'})
+    return _dg_json(200, {'ok': True})
+
+
+CMP_INDEX_JS = """(function(){var q=document.getElementById('cmp-find');q.addEventListener('input',function(){
+var s=q.value.trim().toLowerCase();document.querySelectorAll('.cmp-index li').forEach(function(l){
+l.hidden=s&&l.getAttribute('data-n').indexOf(s)<0;});});})();"""
+
+CMP_CSS = """
+.cmp{--ink:#1f2328;--mut:#5b6472;--line:#dcd8ce;--acc:var(--accent,#3a5a75);--soft:#faf8f3;color:var(--ink);margin:28px 0 40px;font-size:15px;line-height:1.5}
+.cmp [hidden]{display:none!important}
+.cmp h1{font-size:30px;line-height:1.2;margin:0 0 6px;text-wrap:balance}
+.cmp-lead{color:var(--mut);margin:0 0 22px;max-width:64ch}
+.cmp-ctl{display:flex;flex-wrap:wrap;gap:18px 28px;align-items:flex-end;padding:18px 20px;background:var(--soft);border:1px solid var(--line);border-radius:10px}
+.cmp-ctl fieldset,.cmp-ctl label{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mut);min-width:0}
+.cmp-ctl legend{padding:0;margin-bottom:6px}
+.cmp input[type=text],.cmp input[type=search],.cmp select{font:inherit;font-size:16px;height:40px;padding:0 12px;border:1px solid #bdb8ab;border-radius:7px;background:#fff;color:var(--ink);box-sizing:border-box}
+.cmp input:focus-visible,.cmp select:focus-visible,.cmp button:focus-visible,.cmp a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#cmp-amt{width:132px;font-variant-numeric:tabular-nums}
+.cmp-seg{display:inline-flex;border:1px solid #bdb8ab;border-radius:7px;overflow:hidden;background:#fff}
+.cmp-seg button{font:inherit;font-size:14px;height:38px;padding:0 13px;border:0;border-left:1px solid #dcd8ce;background:none;color:var(--ink);cursor:pointer;white-space:nowrap}
+.cmp-seg button:first-child{border-left:0}
+.cmp-seg button[aria-pressed=true]{background:var(--acc);color:#fff}
+.cmp-sum{margin:22px 0 12px;font-size:17px;max-width:70ch}
+.cmp-list{list-style:none;margin:0;padding:0}
+.cmp-row{display:grid;grid-template-columns:44px minmax(0,1fr) 210px 104px;gap:8px 20px;align-items:center;padding:18px 16px;border-bottom:1px solid var(--line)}
+.cmp-row:first-child{border-top:1px solid var(--line)}
+.cmp-row.top{background:var(--soft)}
+.cmp-row.mine{background:#eef3f7}
+.cmp-rank{font-size:22px;font-weight:600;color:var(--mut);text-align:center;font-variant-numeric:tabular-nums}
+.top .cmp-rank{color:var(--acc)}
+.cmp-main b{font-size:16px}
+.cmp-tag{display:inline-block;margin-left:8px;font-size:12.5px;color:var(--mut)}
+.cmp-tag.best{color:#fff;background:var(--acc);border-radius:4px;padding:1px 7px}
+.cmp-terms{color:var(--mut);font-size:14px;margin-top:3px}
+.cmp-terms span{white-space:nowrap}
+.cmp-note{font-size:13px;color:#8a4b12;margin-top:3px}
+.cmp-fig strong{font-size:21px;font-variant-numeric:tabular-nums}
+.cmp-fig small{display:block;color:var(--mut);font-size:13px;font-variant-numeric:tabular-nums}
+.cmp-bar{height:5px;border-radius:3px;background:#e6e2d8;margin:5px 0}
+.cmp-bar i{display:block;height:100%;border-radius:3px;background:var(--acc)}
+.cmp-act{text-align:right;font-size:14px}.cmp-act a{color:var(--acc)}
+.cmp-act button{text-align:inherit;font:inherit;font-size:14px;color:var(--acc);background:none;border:0;padding:4px 0;cursor:pointer;text-decoration:underline}
+.cmp h2{font-size:16px;margin:28px 0 8px}
+.cmp-off .cmp-row{padding:13px 16px;grid-template-columns:minmax(0,1fr) 104px}
+.cmp-btn{display:inline-flex;align-items:center;min-height:40px;padding:0 16px;border:1px solid var(--acc);border-radius:7px;background:#fff;color:var(--acc);font:inherit;font-size:14px;font-weight:600;text-decoration:none;cursor:pointer}
+.cmp-add{margin:22px 0}
+.cmp-add form{display:flex;flex-wrap:wrap;gap:12px 14px;align-items:flex-end;margin-top:12px;padding:16px;border:1px solid var(--line);border-radius:10px}
+.cmp-add label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--mut)}
+.cmp-add input{width:128px}.cmp-add label:first-child input{width:200px}
+.cmp-msg{font-size:14px;color:#8a4b12;flex-basis:100%;margin:0}
+.cmp details{margin-top:24px;font-size:14px;color:var(--mut);max-width:76ch}
+.cmp summary{cursor:pointer;color:var(--ink);font-weight:600}
+.cmp-fine{font-size:13px;color:var(--mut);max-width:76ch}
+.cmp-index{list-style:none;padding:0;margin:18px 0;columns:2;column-gap:32px}
+.cmp-index li{break-inside:avoid;border-bottom:1px solid var(--line)}
+.cmp-index a{display:flex;justify-content:space-between;gap:12px;padding:12px 4px;color:var(--ink);text-decoration:none}
+.cmp-index a:hover b{text-decoration:underline}.cmp-index span{color:var(--mut);font-size:14px;white-space:nowrap}
+#cmp-find{width:100%;max-width:360px}
+@media (max-width:760px){.cmp-terms span{white-space:normal}.cmp h1{font-size:25px}.cmp-ctl{padding:16px;gap:16px}
+.cmp-row{grid-template-columns:30px minmax(0,1fr);padding:16px 8px;align-items:start}.cmp-fig,.cmp-act{grid-column:2}.cmp-act{text-align:left}
+.cmp-off .cmp-row{grid-template-columns:minmax(0,1fr)}.cmp-off .cmp-act{grid-column:1}.cmp-index{columns:1}}
+"""
+
+CMP_BODY_HTML = """<h1>Compare __NAME__ offers</h1>
+<p class="cmp-lead">Set your size and preferences. Offers are ranked by what comes back to you for each dollar you spend, after the seller's fees and our commission.</p>
+<noscript><p>This page needs JavaScript to compare offers.</p></noscript>
+<div class="cmp-ctl">
+<label>You invest<input id="cmp-amt" type="text" inputmode="decimal" autocomplete="off" value="$100,000"></label>
+<fieldset id="cmp-kind-f"><legend>Structure</legend><div class="cmp-seg" id="cmp-kind"></div></fieldset>
+<label id="cmp-cls-f">Share class<select id="cmp-cls"></select></label>
+<label id="cmp-lay-f">SPV layers<select id="cmp-lay"><option value="">Any</option><option value="1">Single layer only</option></select></label>
+<fieldset><legend>If the company is worth</legend><div class="cmp-seg" id="cmp-x"></div></fieldset>
+<label>Years until exit<select id="cmp-y"></select></label>
+<label>Your client tier<select id="cmp-t"></select></label>
+</div>
+<p class="cmp-sum" id="cmp-sum" aria-live="polite"></p>
+<ol class="cmp-list" id="cmp-list"></ol>
+<div id="cmp-off" class="cmp-off"></div>
+<div class="cmp-add"><button type="button" class="cmp-btn" id="cmp-add">Add an offer you've seen elsewhere</button>
+<form id="cmp-form" hidden autocomplete="off">
+<label>Name<input name="name" type="text" maxlength="40"></label>
+<label>Upfront fee %<input name="up" type="text" inputmode="decimal"></label>
+<label>Management fee % a year<input name="mg" type="text" inputmode="decimal"></label>
+<label>Carry %<input name="ca" type="text" inputmode="decimal"></label>
+<label>Broker commission %<input name="cm" type="text" inputmode="decimal"></label>
+<label>Valuation, $B (optional)<input name="val" type="text" inputmode="decimal"></label>
+<button class="cmp-btn" type="submit">Compare it</button>
+<p class="cmp-msg" id="cmp-msg" hidden></p></form>
+<p class="cmp-fine">Offers you add stay in this browser. We only see one if you ask us to beat it.</p></div>
+<p class="cmp-fine">For informational purposes only. Actual fees may vary during onboarding. The exit values are hypothetical examples, not forecasts, and you could lose your entire investment.</p>
+<details><summary>How this is worked out</summary>
+<p>Your money buys in at the offer's valuation. We grow it to the exit value you picked, then take off the seller's upfront fee, yearly management fee and carry. The result is divided by everything you pay, including our commission.</p>
+<p>A direct transfer has no fund fees, and its gross price already includes our commission. For SPVs, our commission is added on top.</p>
+<p id="cmp-ref"></p>
+<p>Not counted: taxes, future dilution, issuer transfer fees and the preference that preferred shares get over common in a low exit. Compare like with like where you can.</p></details>
+"""
+
+CMP_JS = r"""
+// @@CORE_BEGIN
+function cmpRate(amount, bands, discount){
+  for(var i=0;i<bands.length;i++){ if(bands[i][0]===null||amount<=bands[i][0]) return bands[i][1]*(1-discount/100)/100; }
+  return 0;
+}
+function cmpCalc(r, s){
+  // s: amount, exit, years, ref, rate. Returns what goes in, what comes back, and the ratio.
+  var i=s.amount, ratio=(s.ref&&r.val)?s.ref/r.val:1;
+  var exit=i*(1-(r.up||0)/100)*s.exit*ratio, mgmt=i*(r.mg||0)/100*s.years;
+  var carry=(r.ca||0)/100*Math.max(exit-mgmt-i,0);
+  var paid=i*(1+(r.cm!==undefined?(r.cm||0)/100:(r.comm?s.rate:0)));
+  var back=Math.max(exit-mgmt-carry,0);
+  return {paid:paid, back:back, mult:back/paid};
+}
+function cmpStatus(r, s){
+  if(r.mine) return '';
+  if(r.unconf) return 'unconf';
+  if(r.fees==='none') return 'fees';
+  if(r.kind==='direct'&&!r.price&&!r.val) return 'price';
+  if(r.rel&&s.kind!=='direct') return 'rel';
+  if(r.min&&s.amount<r.min) return 'min';
+  if(r.max&&s.amount>r.max) return 'max';
+  return '';
+}
+function cmpRank(rows, s){
+  var on=[], off=[];
+  rows.forEach(function(r){
+    if(!r.mine){
+      if(s.kind!=='all'&&r.kind!==s.kind) return;
+      if(s.cls&&r.cls!==s.cls&&r.cls!=='Any class'&&r.cls!=='Mixed'&&r.cls!=='') return;
+      if(s.single&&r.kind==='spv'&&r.layers!=='Single layer') return;
+    }
+    var st=cmpStatus(r,s), o={r:r, st:st, c:cmpCalc(r,s)};
+    (st?off:on).push(o);
+  });
+  on.forEach(function(o){o.k=Math.round(o.c.mult*1000);});
+  on.sort(function(a,b){return b.k-a.k||a.c.paid-b.c.paid;});
+  on.forEach(function(o){o.rank=1+on.filter(function(x){return x.k>o.k;}).length;});
+  var ord={min:0,max:0,rel:1,price:2,fees:2,unconf:3};
+  off.sort(function(a,b){return ord[a.st]-ord[b.st];});
+  return {on:on, off:off};
+}
+function cmpMoneyIn(t){
+  var m=/^(\d+(?:\.\d*)?|\.\d+)([km]?)$/.exec(String(t||'').toLowerCase().replace(/[$,\s]/g,''));
+  if(!m) return null;
+  var v=Math.round(parseFloat(m[1])*({k:1e3,m:1e6}[m[2]]||1));
+  return v>0?v:null;
+}
+// @@CORE_END
+(function(){
+  var D=JSON.parse(document.getElementById('cmp-data').textContent), $=function(i){return document.getElementById(i);};
+  var kinds={}; D.rows.forEach(function(r){kinds[r.kind]=(kinds[r.kind]||0)+1;});
+  var from=D.rows.filter(function(r){return r.id===D.deal;})[0], both=kinds.spv&&kinds.direct;
+  var KEY='gg-compare', MKEY='gg-compare-mine:'+D.company;
+  function load(k,d){try{return JSON.parse(localStorage.getItem(k))||d;}catch(e){return d;}}
+  function save(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
+  var p=load(KEY,{}), mine=load(MKEY,[]); if(!Array.isArray(mine)) mine=[];
+  var s={amount:p.amount>0?p.amount:100000, kind:both?'all':(kinds.spv?'spv':'direct'), cls:'', single:false,
+         exit:[1,2,5,10].indexOf(p.exit)>=0?p.exit:5, years:p.years>=1&&p.years<=10?p.years:5,
+         tier:D.tiers[p.tier]?p.tier:0, ref:D.ref||1};
+  if(from&&kinds[from.kind]>1&&both) s.kind=from.kind;
+  if(from&&from.min>s.amount) s.amount=from.min;
+  function esc(t){return String(t).replace(/[&<>"']/g,function(c){return '&#'+c.charCodeAt(0)+';';});}
+  function usd(v){return '$'+Math.round(v).toLocaleString('en-US');}
+  function short(v){function f(n,u){return '$'+String(Math.round(n*100)/100)+u;}
+    return v>=1e6?f(v/1e6,'M'):v>=1e3?f(v/1e3,'K'):usd(v);}
+  function bn(v){return v>=1?'$'+(Math.round(v*100)/100)+'B':'$'+Math.round(v*1000)+'M';}
+  function pct(v){return v===null||v===undefined?'unknown':(Math.round(v*100)/100)+'%';}
+  function seg(el,opts,get,set){el.innerHTML=opts.map(function(o){return '<button type="button" data-v="'+o[0]+'">'+o[1]+'</button>';}).join('');
+    el.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;set(b.getAttribute('data-v'));draw();});
+    el._sync=function(){[].forEach.call(el.children,function(b){b.setAttribute('aria-pressed',String(b.getAttribute('data-v')===String(get())));});};}
+  seg($('cmp-kind'),[['all','All'],['spv','SPVs'],['direct','Direct']],function(){return s.kind;},function(v){s.kind=v;});
+  seg($('cmp-x'),[[1,'1x'],[2,'2x'],[5,'5x'],[10,'10x']],function(){return s.exit;},function(v){s.exit=+v;});
+  $('cmp-kind-f').hidden=!both;
+  var cls=[]; D.rows.forEach(function(r){if((r.cls==='Common'||r.cls==='Preferred')&&cls.indexOf(r.cls)<0)cls.push(r.cls);});
+  $('cmp-cls').innerHTML='<option value="">Any</option>'+cls.sort().map(function(c){return '<option>'+c+'</option>';}).join('');
+  $('cmp-cls-f').hidden=cls.length<2;
+  var lay={}; D.rows.forEach(function(r){if(r.kind==='spv')lay[r.layers]=1;});
+  var layMix=lay['Single layer']&&Object.keys(lay).length>1;
+  for(var y='',n=1;n<=10;n++) y+='<option>'+n+'</option>';
+  $('cmp-y').innerHTML=y;
+  $('cmp-t').innerHTML=D.tiers.map(function(t,i){return '<option value="'+i+'">'+t[0]+'</option>';}).join('');
+  $('cmp-y').value=s.years; $('cmp-t').value=s.tier; $('cmp-amt').value=usd(s.amount);
+  $('cmp-ref').textContent=D.ref?'Exit values are multiples of '+bn(D.ref)+', the valuation most of these offers start from.':'';
+  function amt(final){var v=cmpMoneyIn($('cmp-amt').value);if(v){s.amount=v;draw();}if(final)$('cmp-amt').value=usd(s.amount);}
+  $('cmp-amt').addEventListener('input',function(){amt(false);}); $('cmp-amt').addEventListener('change',function(){amt(true);});
+  $('cmp-cls').addEventListener('change',function(){s.cls=this.value;draw();});
+  $('cmp-lay').addEventListener('change',function(){s.single=!!this.value;draw();});
+  $('cmp-y').addEventListener('change',function(){s.years=+this.value;draw();});
+  $('cmp-t').addEventListener('change',function(){s.tier=+this.value;draw();});
+  function terms(r){
+    var t=[];
+    if(r.mine){t.push((r.val?bn(r.val):'same')+' valuation');}
+    else if(r.kind==='direct'){
+      if(r.price) t.push('$'+r.price.toFixed(2)+' a share'+(r.basis==='net'?' plus commission':''));
+      if(r.val&&!r.rel) t.push((r.price?'about ':'')+bn(r.val)+' valuation');
+    } else t.push(r.val?(r.round?'round est. ':'')+bn(r.val)+' valuation':'valuation not given');
+    if(r.mine||r.kind==='spv') t.push(r.fees==='none'?'fees not given':'fees '+pct(r.up)+' upfront, '+pct(r.mg)+' a year, '+pct(r.ca)+' carry');
+    if(!r.mine) t.push(r.cls||'class not given'); if(r.layers) t.push(r.layers); if(r.ex) t.push(r.ex);
+    if(r.min||r.max) t.push(r.min&&r.max&&r.min!==r.max?short(r.min)+' to '+short(r.max):r.min&&r.max?short(r.min):r.min?'from '+short(r.min):'up to '+short(r.max));
+    return '<div class="cmp-terms">'+t.map(function(x){return '<span>'+esc(x)+'</span>';}).join(' · ')+'</div>';
+  }
+  function name(r){return '<b>'+esc(r.mine?r.name:r.kind==='spv'?r.label:r.label+' transfer')+'</b>'+(r.id&&r.id===D.deal?'<span class="cmp-tag">The deal you were viewing</span>':'')+(r.mine?'<span class="cmp-tag">Added by you</span>':'');}
+  function notes(r){var o='';
+    if(r.fees==='partial') o+='<div class="cmp-note">Some fees not confirmed. Missing ones count as 0%.</div>';
+    if(!r.mine&&!r.val) o+='<div class="cmp-note">Compared as if at the same valuation as the others.</div>';
+    if(!r.mine&&r.bsa) o+='<div class="cmp-note" style="color:#5b6472">You’d sign a buy-side agreement with us to proceed.</div>';
+    return o;}
+  function link(r,t){return '<a href="/deal/'+encodeURIComponent(r.id)+'">'+t+'</a>';}
+  function draw(){
+    s.rate=cmpRate(s.amount,D.bands,D.tiers[s.tier][1]);
+    save(KEY,{amount:s.amount,exit:s.exit,years:s.years,tier:s.tier});
+    $('cmp-kind')._sync(); $('cmp-x')._sync(); $('cmp-lay-f').hidden=!layMix||s.kind==='direct';
+    if(s.kind==='direct'){s.single=false;$('cmp-lay').value='';}
+    var res=cmpRank(D.rows.concat(mine),s), on=res.on, top=on.length?on[0].c.mult:1;
+    $('cmp-list').innerHTML=on.map(function(o){var r=o.r,c=o.c,best=o.rank===1,i=mine.indexOf(r);
+      var act=r.mine?(best?(r.sent?'Sent to Chad':'<button type="button" data-beat="'+i+'">Ask Chad to beat this</button>'):'')+' <button type="button" data-del="'+i+'">Remove</button>':link(r,'View deal');
+      return '<li class="cmp-row'+(best?' top':'')+(r.mine?' mine':'')+'"><div class="cmp-rank">'+o.rank+'</div><div class="cmp-main">'+name(r)+(best&&!r.mine&&on.length>1?'<span class="cmp-tag best">Best for these settings</span>':'')+terms(r)+notes(r)+'</div>'+
+        '<div class="cmp-fig"><strong>'+c.mult.toFixed(2)+'x</strong><div class="cmp-bar"><i style="width:'+Math.max(2,Math.round(100*c.mult/(top||1)))+'%"></i></div><small>'+usd(c.paid)+' in, '+usd(c.back)+' back</small></div><div class="cmp-act">'+act+'</div></li>';}).join('');
+    var why={min:function(r){return 'Minimum is '+short(r.min)+'.';},max:function(r){return 'Maximum is '+short(r.max)+'.';},
+      fees:function(){return 'The seller hasn’t given fees yet.';},price:function(){return 'No asking price. The seller is open to bids.';},
+      rel:function(){return 'No last-round share price on file, so it can only be compared with other direct transfers.';},unconf:function(r){return r.unconf+'. Ask us if it’s still available.';}};
+    $('cmp-off').innerHTML=res.off.length?'<h2>Not ranked</h2><ol class="cmp-list">'+res.off.map(function(o){return '<li class="cmp-row"><div class="cmp-main">'+name(o.r)+terms(o.r)+'<div class="cmp-note">'+esc(why[o.st](o.r))+'</div></div><div class="cmp-act">'+link(o.r,o.st==='price'?'Make a bid':o.st==='fees'?'Ask about fees':'View deal')+'</div></li>';}).join('')+'</ol>':'';
+    var ours=on.filter(function(o){return !o.r.mine;}), t='';
+    if(!ours.length) t='None of our offers fit these settings. Try a different size, class or structure.';
+    else if(on[0].r.mine) t=on[0].r.name+' comes out ahead of our offers. Ask Chad to beat it.';
+    else { var b=on[0], nx=on[1];
+      t=(b.r.kind==='spv'?b.r.label:b.r.label+' transfer')+' comes out '+(nx?(nx.rank===1?'level with another offer':'best'):'as the only fit')+' for '+usd(s.amount)+' at a '+s.exit+'x exit in '+s.years+(s.years===1?' year':' years')+'.';
+      if(nx&&nx.rank>1){var g=(b.c.mult-nx.c.mult)*s.amount; if(g>=1) t+=' That is '+usd(g)+' more back per '+usd(s.amount)+' spent than the next one.';} }
+    $('cmp-sum').textContent=t;
+  }
+  var form=$('cmp-form'), msg=$('cmp-msg');
+  function say(t){msg.textContent=t;msg.hidden=!t;}
+  $('cmp-add').addEventListener('click',function(){form.hidden=!form.hidden;if(!form.hidden)form.elements.name.focus();});
+  form.addEventListener('submit',function(e){e.preventDefault();
+    var o={mine:true,kind:'mine',name:form.elements.name.value.trim().slice(0,40)}, bad=!o.name;
+    ['up','mg','ca','cm','val'].forEach(function(k){var t=form.elements[k].value.replace(/[%$,\sbB]/g,''), v=t===''?(k==='val'?null:0):Number(t);
+      if(!isFinite(v)||v<0||(k!=='val'&&v>50)||(k==='val'&&v===0)) bad=true; o[k]=v;});
+    if(bad) return say('Give it a name, and enter fees as percentages from 0 to 50.');
+    if(mine.length>=5) return say('You can add up to five. Remove one first.');
+    say(''); mine.push(o); save(MKEY,mine); form.reset(); form.hidden=true; draw();});
+  $('cmp-list').addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;
+    if(b.hasAttribute('data-del')){mine.splice(+b.getAttribute('data-del'),1);save(MKEY,mine);return draw();}
+    if(!b.hasAttribute('data-beat'))return;
+    var r=mine[+b.getAttribute('data-beat')]; b.disabled=true; b.textContent='Sending';
+    fetch('/?view=compare-beat',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({company:D.company,name:r.name,up:r.up,mg:r.mg,ca:r.ca,cm:r.cm,val:r.val===null?'':r.val,amount:s.amount,exit:s.exit,years:s.years})})
+      .then(function(x){return x.json().then(function(j){if(x.ok){r.sent=true;save(MKEY,mine);draw();}else{b.textContent=(j&&j.error)||'Not sent. Try again.';b.disabled=false;}});})
+      .catch(function(){b.textContent='Not sent. Try again.';b.disabled=false;});});
+  draw();
+})();
+"""
+# --- end compare offers page ---
+
+
 def lambda_handler(event, context):
     # Partner data feed: handled before the event log line so nothing about the
     # request (token included, though it is redacted anyway) reaches the logs.
@@ -5042,9 +5961,11 @@ def lambda_handler(event, context):
         return _dg_self_confirm(event)
     if http_method == 'POST' and _dg_view == 'access-details':
         return _dg_access_details(event)
+    if http_method == 'POST' and _dg_view == 'compare-beat':
+        return compare_beat(event)
     if http_method == 'POST':
         return _json_response(405, {'error': 'Method not allowed'})
-    if _dg_view in ('view-link-request', 'self-confirm', 'access-details'):   # GET does nothing
+    if _dg_view in ('view-link-request', 'self-confirm', 'access-details', 'compare-beat'):   # GET does nothing
         return _json_response(405, {'error': 'Method not allowed'})
 
     # Personal view-only link (?v=) on any page: set gg_view, 302 without v.
@@ -5055,6 +5976,8 @@ def lambda_handler(event, context):
         return _dg_admin_page(event)
     if _dg_view == 'view-link':
         return _dg_view_link_api(event)
+    if _dg_view == 'compare':
+        return compare_page(event)
 
     # If we're returning from Cognito with ?code=<auth_code> in the query
     # string, set the auth cookie and 302 back to the clean URL so reloads
@@ -5800,242 +6723,7 @@ def lambda_handler(event, context):
                 gap: 10px;
                 margin-bottom: 10px;
             }}
-            .topnav {{
-                display: flex;
-                align-items: center;
-                flex-wrap: nowrap;
-                gap: 12px;
-                padding: 10px 0;
-                margin-bottom: 10px;
-                border-bottom: 1px solid #ddd;
-            }}
-            .nav-brand {{
-                display: inline-block;
-                background-color: #eef2f6;
-                border: 1px solid #d7dee6;
-                border-radius: 999px;
-                padding: 7px 11px;
-                font-size: 13.5px;
-                font-weight: 700;
-                color: var(--accent, #3d5a73);
-                text-decoration: none;
-                white-space: nowrap;
-                flex-shrink: 0;
-            }}
-            .nav-tabs {{
-                display: flex;
-                align-items: center;
-                flex-wrap: nowrap;
-                gap: 6px;
-                flex: 1;
-                min-width: 0;
-            }}
-            .nav-tab {{
-                display: inline-block;
-                background-color: #fff;
-                border: 1px solid #ddd;
-                border-radius: 999px;
-                padding: 7px 11px;
-                font-size: 13.5px;
-                font-weight: 600;
-                color: var(--ink);
-                text-decoration: none;
-                white-space: nowrap;
-            }}
-            /* Allow wrapping below 1080px. The one-row nav (admin search icon + 2-digit auction count) needs ~954px, so it wraps only when it must. */
-            @media (max-width: 1080px) {{
-                .topnav {{
-                    flex-wrap: wrap;
-                }}
-                .nav-tabs {{
-                    flex-wrap: wrap;
-                    min-width: auto;
-                }}
-            }}
-            .nav-addorder {{
-                flex-shrink: 0;
-            }}
-            .nav-tab:hover {{
-                background-color: #f0f0f0;
-            }}
-            .nav-tab-active,
-            .nav-tab-active:hover {{
-                background-color: #1a1a1a;
-                border-color: #1a1a1a;
-                color: #fff;
-            }}
-            .nav-tab-disabled {{
-                color: #999;
-                cursor: default;
-            }}
-            .nav-tab-disabled:hover {{
-                background-color: #fff;
-            }}
-            .btn.nav-signin {{
-                background-color: #fff;
-                color: var(--ink);
-                border: 1px solid #ddd;
-                border-radius: 999px;
-                padding: 8px 16px;
-                font-size: 14px;
-                font-weight: 600;
-                white-space: nowrap;
-                margin-bottom: 0;
-                margin-left: auto;
-            }}
-            .btn.nav-signin:hover {{
-                background-color: #f0f0f0;
-            }}
-            .nav-icon-btn {{
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                width: 34px;
-                height: 34px;
-                background-color: #fff;
-                border: 1px solid #ddd;
-                border-radius: 999px;
-                color: var(--ink);
-                cursor: pointer;
-                padding: 0;
-            }}
-            .nav-icon-btn:hover {{
-                background-color: #f0f0f0;
-            }}
-            .deal-switcher-overlay {{
-                display: none;
-                position: fixed;
-                top: 0;
-                left: 0;
-                width: 100%;
-                height: 100%;
-                background-color: rgba(0,0,0,0.5);
-                z-index: 2000;
-                padding-top: 12vh;
-            }}
-            .deal-switcher-overlay.show {{
-                display: block;
-            }}
-            .deal-switcher-box {{
-                background-color: #fff;
-                margin: 0 auto;
-                width: 90%;
-                max-width: 560px;
-                border-radius: 8px;
-                box-shadow: 0 8px 30px rgba(0,0,0,0.25);
-                overflow: hidden;
-                font-family: Arial, sans-serif;
-            }}
-            .deal-switcher-input {{
-                width: 100%;
-                box-sizing: border-box;
-                border: none;
-                border-bottom: 1px solid #ddd;
-                padding: 16px 18px;
-                font-size: 16px;
-                font-family: inherit;
-                outline: none;
-            }}
-            .deal-switcher-results {{
-                max-height: 50vh;
-                overflow-y: auto;
-            }}
-            .deal-switcher-row {{
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 10px;
-                padding: 10px 18px;
-                cursor: pointer;
-                font-size: 14px;
-                color: #333;
-            }}
-            .deal-switcher-row.active {{
-                background-color: #f0f4f8;
-            }}
-            .deal-switcher-label {{
-                flex: 1;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-            }}
-            .deal-switcher-copy {{
-                flex-shrink: 0;
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                width: 26px;
-                height: 26px;
-                background: none;
-                border: none;
-                border-radius: 4px;
-                cursor: pointer;
-                color: #666;
-                padding: 0;
-            }}
-            .deal-switcher-copy:hover {{
-                background-color: #e2e6ea;
-                color: #333;
-            }}
-            .deal-switcher-copy svg {{
-                width: 14px;
-                height: 14px;
-                fill: none;
-                stroke: currentColor;
-                stroke-width: 1.3;
-            }}
-            .deal-switcher-empty {{
-                padding: 16px 18px;
-                color: #888;
-                font-size: 14px;
-            }}
-            .navacct {{
-                position: relative;
-                margin-left: auto;
-            }}
-            .navacct-trigger {{
-                display: inline-block;
-                background-color: #fff;
-                border: 1px solid #ddd;
-                border-radius: 999px;
-                padding: 8px 16px;
-                font-size: 14px;
-                font-weight: 600;
-                color: var(--ink);
-                cursor: pointer;
-                white-space: nowrap;
-            }}
-            .navacct-trigger:hover {{
-                background-color: #f0f0f0;
-            }}
-            .navacct-menu {{
-                display: none;
-                position: absolute;
-                right: 0;
-                top: 100%;
-                margin-top: 6px;
-                background: #fff;
-                border-radius: 6px;
-                box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-                min-width: 220px;
-                padding: 6px 0;
-                z-index: 50;
-            }}
-            .navacct:hover .navacct-menu, .navacct:focus-within .navacct-menu {{
-                display: block;
-            }}
-            .navacct-item {{
-                display: block;
-                padding: 9px 16px;
-                font-size: 13px;
-                color: var(--ink);
-                text-decoration: none;
-                white-space: nowrap;
-            }}
-            .navacct-item:hover {{
-                background: #f4f4f4;
-            }}
-            .navacct-static {{
+{PAGE_NAV_CSS}            .navacct-static {{
                 color: var(--text-secondary, #666);
                 font-weight: 600;
                 cursor: default;
@@ -6855,14 +7543,7 @@ def lambda_handler(event, context):
             </tbody>
         </table>
         
-        <div id="disclaimer">
-            <p>DISCLOSURE: Chad Gracia (“Gracia”) is a principal of The Gracia Group, LLC (“Gracia Group”) and a registered agent of Rainmaker Securities, LLC (“RMS”). Gracia Group is a consulting firm and outside business activity of Gracia. Gracia Group is not affiliated with RMS. Rainmaker Securities, LLC (“RMS”) is a FINRA registered broker-dealer and SIPC member. Find this broker-dealer and its agents on BrokerCheck. Our relationship summary can be found on the RMS website.</p>
-            <p>RMS is engaged by its clients to make referrals to buyers or sellers of private securities (“Securities”). If such client closes a Securities transaction with a buyer or seller so referred, RMS is entitled to a success fee from the client. Such success fee may be in the form of cash or in warrants to purchase securities of the client or client's affiliate. RMS or RMS representatives may hold equity in its issuer clients or in the issuers of securities purchased or sold by the parties to a transaction.</p>
-            <p>This communication is confidential and is addressed only to its intended recipient. This communication does not represent an offer or solicitation to buy or sell Securities. Such an offer must be made via definitive legal documentation by the seller of securities.</p>
-            <p>Investments in the Securities are speculative and involve a high degree of risk. An investor in the Securities should have little to no need for liquidity in the foreseeable future and have sufficient finances to withstand the loss of the entire investment.</p>
-            <p>RMS does not recommend the purchase or sale of Securities. Potential buyers or sellers of the Securities should seek professional counsel prior to entering into any transaction.</p>
-            <p>Chad Gracia is a registered agent of Rainmaker Securities, LLC (“RMS”) and a principal of Gracia Group. RMS is a FINRA registered broker-dealer and SIPC member. Find RMS and its agents on BrokerCheck. The RMS relationship summary can be found on the RMS website.  RMS is not an affiliate of Gracia Group. All securities transactions conducted by Chad Gracia will be conducted via RMS.</p>
-        </div>
+        <div id="disclaimer">{DISCLAIMER_HTML}</div>
         <div id="authModal" class="modal">
             <div class="modal-content">
                 <h2>Private Secondary Indications</h2>
