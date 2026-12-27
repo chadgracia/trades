@@ -5690,7 +5690,7 @@ CMP_CSS = """
 .cmp-lead{color:var(--mut);margin:0 0 22px;max-width:64ch}
 .cmp-ctl{display:flex;flex-wrap:wrap;gap:18px 28px;align-items:flex-end;padding:18px 20px;background:var(--soft);border:1px solid var(--line);border-radius:10px}
 .cmp-ctl fieldset,.cmp-ctl label{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--mut);min-width:0}
-.cmp-ctl legend{padding:0;margin-bottom:6px}
+.cmp-ctl legend{padding:0;margin-bottom:6px}.cmp-ctl label,.cmp-ctl legend,.cmp-add label,.cmp-ctl select,.cmp-ctl input{font-weight:400}
 .cmp input[type=text],.cmp input[type=search],.cmp select{font:inherit;font-size:16px;height:40px;padding:0 12px;border:1px solid #bdb8ab;border-radius:7px;background:#fff;color:var(--ink);box-sizing:border-box}
 .cmp input:focus-visible,.cmp select:focus-visible,.cmp button:focus-visible,.cmp a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 #cmp-amt{width:132px;font-variant-numeric:tabular-nums}
