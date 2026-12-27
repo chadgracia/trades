@@ -103,6 +103,15 @@ class Page(Base):
         self.assertIn("noindex", r["body"])
         self.assertIn("DISCLOSURE: Chad Gracia", r["body"])
 
+    def test_disclosures_sit_above_the_results(self):
+        b = self.get("ann@x.com", company="10")["body"]
+        self.assertLess(b.index("For educational and informational purposes only"), b.index('id="cmp-list"'))
+        for t in ("mathematical estimates", "not guarantees of future results", "do not reflect actual investment results",
+                  "Results will vary with each use and over time", "may have similar or better characteristics",
+                  "not a recommendation", "We receive a commission"):
+            self.assertIn(t, b)
+        self.assertNotRegex(lf.CMP_JS, r"comes out best|Best for")
+
     def test_by_name_index_restricted_unknown(self):
         self.assertEqual(len(self.rows(self.get("ann@x.com", company="acme"))["rows"]), 3)
         idx = self.get("ann@x.com")["body"]

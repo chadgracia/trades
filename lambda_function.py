@@ -5726,8 +5726,9 @@ CMP_CSS = """
 .cmp-add label{display:flex;flex-direction:column;gap:5px;font-size:13px;color:var(--mut)}
 .cmp-add input{width:128px}.cmp-add label:first-child input{width:200px}
 .cmp-msg{font-size:14px;color:#8a4b12;flex-basis:100%;margin:0}
-.cmp details{margin-top:24px;font-size:14px;color:var(--mut);max-width:76ch}
-.cmp summary{cursor:pointer;color:var(--ink);font-weight:600}
+.cmp-legal{margin:20px 0 0;padding:14px 18px;border:1px solid #b9a27a;border-radius:8px;background:#fff;font-size:15px;max-width:none}
+.cmp-legal p{margin:0}.cmp-legal p+p{margin-top:4px}
+.cmp-info{margin-top:28px;padding-top:4px;border-top:1px solid var(--line);font-size:14px;max-width:80ch}.cmp-info p{margin:0 0 10px}
 .cmp-fine{font-size:13px;color:var(--mut);max-width:76ch}
 .cmp-index{list-style:none;padding:0;margin:18px 0;columns:2;column-gap:32px}
 .cmp-index li{break-inside:avoid;border-bottom:1px solid var(--line)}
@@ -5740,17 +5741,19 @@ CMP_CSS = """
 """
 
 CMP_BODY_HTML = """<h1>Compare __NAME__ offers</h1>
-<p class="cmp-lead">Set your size and preferences. Offers are ranked by what comes back to you for each dollar you spend, after the seller's fees and our commission.</p>
+<p class="cmp-lead">Set your size and preferences. The page estimates how each offer's fees and our commission would affect the result under assumptions you choose.</p>
 <noscript><p>This page needs JavaScript to compare offers.</p></noscript>
 <div class="cmp-ctl">
 <label>You invest<input id="cmp-amt" type="text" inputmode="decimal" autocomplete="off" value="$100,000"></label>
 <fieldset id="cmp-kind-f"><legend>Structure</legend><div class="cmp-seg" id="cmp-kind"></div></fieldset>
 <label id="cmp-cls-f">Share class<select id="cmp-cls"></select></label>
 <label id="cmp-lay-f">SPV layers<select id="cmp-lay"><option value="">Any</option><option value="1">Single layer only</option></select></label>
-<fieldset><legend>If the company is worth</legend><div class="cmp-seg" id="cmp-x"></div></fieldset>
-<label>Years until exit<select id="cmp-y"></select></label>
+<fieldset><legend>Assumed exit value</legend><div class="cmp-seg" id="cmp-x"></div></fieldset>
+<label>Assumed years to exit<select id="cmp-y"></select></label>
 <label>Your client tier<select id="cmp-t"></select></label>
 </div>
+<div class="cmp-legal" role="note"><p><strong>Hypothetical illustration. For educational and informational purposes only.</strong></p>
+<p>These figures are mathematical estimates based on the assumptions you choose. They do not reflect actual investment results, do not predict how any investment will perform and are not guarantees of future results. Real returns may be much lower, and you could lose your entire investment.</p></div>
 <p class="cmp-sum" id="cmp-sum" aria-live="polite"></p>
 <ol class="cmp-list" id="cmp-list"></ol>
 <div id="cmp-off" class="cmp-off"></div>
@@ -5765,12 +5768,12 @@ CMP_BODY_HTML = """<h1>Compare __NAME__ offers</h1>
 <button class="cmp-btn" type="submit">Compare it</button>
 <p class="cmp-msg" id="cmp-msg" hidden></p></form>
 <p class="cmp-fine">Offers you add stay in this browser. We only see one if you ask us to beat it.</p></div>
-<p class="cmp-fine">For informational purposes only. Actual fees may vary during onboarding. The exit values are hypothetical examples, not forecasts, and you could lose your entire investment.</p>
-<details><summary>How this is worked out</summary>
-<p>Your money buys in at the offer's valuation. We grow it to the exit value you picked, then take off the seller's upfront fee, yearly management fee and carry. The result is divided by everything you pay, including our commission.</p>
-<p>A direct transfer has no fund fees, and its gross price already includes our commission. For SPVs, our commission is added on top.</p>
-<p id="cmp-ref"></p>
-<p>Not counted: taxes, future dilution, issuer transfer fees and the preference that preferred shares get over common in a low exit. Compare like with like where you can.</p></details>
+<section class="cmp-info" aria-labelledby="cmp-info-h"><h2 id="cmp-info-h">Important information about these estimates</h2>
+<p><strong>How the estimate is calculated.</strong> Your investment buys in at the offer's valuation. The calculation applies the exit value you chose, then subtracts the seller's upfront fee, yearly management fee and carry. The result is divided by everything you pay, including our commission. For SPVs, our commission is added on top. A direct transfer has no fund fees, and a gross price already includes our commission. <span id="cmp-ref"></span></p>
+<p><strong>Assumptions and limits.</strong> You choose the exit value and timing. They are not forecasts, and the page makes no statement about how likely they are. Many private companies never reach an exit, or exit below their last valuation. The calculation assumes one full exit on the date you choose and fees charged as listed. It leaves out taxes, future dilution, issuer transfer fees, other vehicle expenses, and the preference that preferred shares may have over common shares. Results will vary with each use and over time.</p>
+<p><strong>Where the terms come from.</strong> Prices, valuations and fees come from sellers or public sources and may be incomplete, out of date or not independently verified. Actual fees may vary during onboarding. The final offering documents control.</p>
+<p><strong>Which offers are included.</strong> Only current offers available through us are compared, plus any you add yourself. Other investments not shown may have similar or better characteristics. The order comes only from the calculation. It is not a recommendation or an opinion on the quality of any offer. We receive a commission if you complete a transaction.</p>
+<p><strong>Not advice or an offer.</strong> Nothing here is investment, legal or tax advice, or an offer to buy or sell securities. Private company investments are speculative and illiquid and are only for investors who can afford a total loss. Please consult your own advisers before investing.</p></section>
 """
 
 CMP_JS = r"""
@@ -5832,7 +5835,7 @@ function cmpMoneyIn(t){
   function save(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
   var p=load(KEY,{}), mine=load(MKEY,[]); if(!Array.isArray(mine)) mine=[];
   var s={amount:p.amount>0?p.amount:100000, kind:both?'all':(kinds.spv?'spv':'direct'), cls:'', single:false,
-         exit:[1,2,5,10].indexOf(p.exit)>=0?p.exit:5, years:p.years>=1&&p.years<=10?p.years:5,
+         exit:[0.5,1,2,5,10].indexOf(p.exit)>=0?p.exit:2, years:p.years>=1&&p.years<=10?p.years:5,
          tier:D.tiers[p.tier]?p.tier:0, ref:D.ref||1};
   if(from&&kinds[from.kind]>1&&both) s.kind=from.kind;
   if(from&&from.min>s.amount) s.amount=from.min;
@@ -5846,7 +5849,7 @@ function cmpMoneyIn(t){
     el.addEventListener('click',function(e){var b=e.target.closest('button');if(!b)return;set(b.getAttribute('data-v'));draw();});
     el._sync=function(){[].forEach.call(el.children,function(b){b.setAttribute('aria-pressed',String(b.getAttribute('data-v')===String(get())));});};}
   seg($('cmp-kind'),[['all','All'],['spv','SPVs'],['direct','Direct']],function(){return s.kind;},function(v){s.kind=v;});
-  seg($('cmp-x'),[[1,'1x'],[2,'2x'],[5,'5x'],[10,'10x']],function(){return s.exit;},function(v){s.exit=+v;});
+  seg($('cmp-x'),[[0.5,'0.5x'],[1,'1x'],[2,'2x'],[5,'5x'],[10,'10x']],function(){return s.exit;},function(v){s.exit=+v;});
   $('cmp-kind-f').hidden=!both;
   var cls=[]; D.rows.forEach(function(r){if((r.cls==='Common'||r.cls==='Preferred')&&cls.indexOf(r.cls)<0)cls.push(r.cls);});
   $('cmp-cls').innerHTML='<option value="">Any</option>'+cls.sort().map(function(c){return '<option>'+c+'</option>';}).join('');
@@ -5857,7 +5860,7 @@ function cmpMoneyIn(t){
   $('cmp-y').innerHTML=y;
   $('cmp-t').innerHTML=D.tiers.map(function(t,i){return '<option value="'+i+'">'+t[0]+'</option>';}).join('');
   $('cmp-y').value=s.years; $('cmp-t').value=s.tier; $('cmp-amt').value=usd(s.amount);
-  $('cmp-ref').textContent=D.ref?'Exit values are multiples of '+bn(D.ref)+', the valuation most of these offers start from.':'';
+  $('cmp-ref').textContent=D.ref?'Exit values are multiples of '+bn(D.ref)+', a typical valuation among these offers.':'';
   function amt(final){var v=cmpMoneyIn($('cmp-amt').value);if(v){s.amount=v;draw();}if(final)$('cmp-amt').value=usd(s.amount);}
   $('cmp-amt').addEventListener('input',function(){amt(false);}); $('cmp-amt').addEventListener('change',function(){amt(true);});
   $('cmp-cls').addEventListener('change',function(){s.cls=this.value;draw();});
@@ -5891,8 +5894,8 @@ function cmpMoneyIn(t){
     var res=cmpRank(D.rows.concat(mine),s), on=res.on, top=on.length?on[0].c.mult:1;
     $('cmp-list').innerHTML=on.map(function(o){var r=o.r,c=o.c,best=o.rank===1,i=mine.indexOf(r);
       var act=r.mine?(best?(r.sent?'Sent to Chad':'<button type="button" data-beat="'+i+'">Ask Chad to beat this</button>'):'')+' <button type="button" data-del="'+i+'">Remove</button>':link(r,'View deal');
-      return '<li class="cmp-row'+(best?' top':'')+(r.mine?' mine':'')+'"><div class="cmp-rank">'+o.rank+'</div><div class="cmp-main">'+name(r)+(best&&!r.mine&&on.length>1?'<span class="cmp-tag best">Best for these settings</span>':'')+terms(r)+notes(r)+'</div>'+
-        '<div class="cmp-fig"><strong>'+c.mult.toFixed(2)+'x</strong><div class="cmp-bar"><i style="width:'+Math.max(2,Math.round(100*c.mult/(top||1)))+'%"></i></div><small>'+usd(c.paid)+' in, '+usd(c.back)+' back</small></div><div class="cmp-act">'+act+'</div></li>';}).join('');
+      return '<li class="cmp-row'+(best?' top':'')+(r.mine?' mine':'')+'"><div class="cmp-rank">'+o.rank+'</div><div class="cmp-main">'+name(r)+(best&&!r.mine&&on.length>1?'<span class="cmp-tag best">Highest estimate</span>':'')+terms(r)+notes(r)+'</div>'+
+        '<div class="cmp-fig"><strong>'+c.mult.toFixed(2)+'x</strong><div class="cmp-bar"><i style="width:'+Math.max(2,Math.round(100*c.mult/(top||1)))+'%"></i></div><small>'+'Estimate: '+usd(c.paid)+' in, '+usd(c.back)+' back</small></div><div class="cmp-act">'+act+'</div></li>';}).join('');
     var why={min:function(r){return 'Minimum is '+short(r.min)+'.';},max:function(r){return 'Maximum is '+short(r.max)+'.';},
       fees:function(){return 'The seller hasn’t given fees yet.';},price:function(){return 'No asking price. The seller is open to bids.';},
       rel:function(){return 'No last-round share price on file, so it can only be compared with other direct transfers.';},unconf:function(r){return r.unconf+'. Ask us if it’s still available.';}};
@@ -5900,10 +5903,10 @@ function cmpMoneyIn(t){
     var ours=on.filter(function(o){return !o.r.mine;}), t='';
     if(!ours.length&&res.off.length&&res.off.every(function(o){return o.st==='unconf';})) t='None of these offers has been confirmed recently, so none is ranked. Ask us about any of them.';
     else if(!ours.length) t='None of our offers fit these settings. Try a different size, class or structure.';
-    else if(on[0].r.mine) t=on[0].r.name+' comes out ahead of our offers. Ask Chad to beat it.';
+    else if(on[0].r.mine) t=on[0].r.name+' has a higher estimate than our offers under these assumptions.';
     else { var b=on[0], nx=on[1];
-      t=(b.r.kind==='spv'?b.r.label:b.r.label+' transfer')+' comes out '+(nx?(nx.rank===1?'level with another offer':'best'):'as the only fit')+' for '+usd(s.amount)+' at a '+s.exit+'x exit in '+s.years+(s.years===1?' year':' years')+'.';
-      if(nx&&nx.rank>1){var g=(b.c.mult-nx.c.mult)*s.amount; if(g>=1) t+=' That is '+usd(g)+' more back per '+usd(s.amount)+' spent than the next one.';} }
+      t=(b.r.kind==='spv'?b.r.label:b.r.label+' transfer')+(nx?(nx.rank===1?' ties with another offer for the highest estimate':' has the highest estimate'):' is the only offer that fits')+' for '+usd(s.amount)+', assuming a '+s.exit+'x exit in '+s.years+(s.years===1?' year':' years')+'.';
+      if(nx&&nx.rank>1){var g=(b.c.mult-nx.c.mult)*s.amount; if(g>=1) t+=' The estimate is '+usd(g)+' higher per '+usd(s.amount)+' spent than the next one.';} }
     $('cmp-sum').textContent=t;
   }
   var form=$('cmp-form'), msg=$('cmp-msg');

@@ -118,6 +118,8 @@
   forwards), not Private / Interested-only, not transfer-blocked, not restricted, not through a broker. Button and company list need `CMP_MIN_OFFERS` (2).
 - Ranking (in `CMP_JS`, between @@CORE_BEGIN / @@CORE_END, node-tested): money back / everything paid. Our commission goes on top (Blockbook's bands
   and tier discounts) unless the entry price is a Gross price, which already includes it. Fee maths = Blockbook `compare_net_multiple`.
+- Disclosures (Chad, Dec 27 2026; modelled on FINRA Rules 2210(d)(1)(F) and 2214, compliance approval pending): the "Hypothetical illustration" box stays ABOVE
+  the results and "Important information" stays open below them. Wording stays neutral ("highest estimate", never "best"); a loss case (0.5x) is offered.
 - Never on the page: seller / firm names, deal value, partner fee. A buyer (or colleague) on a live introduction for the company sees no other offers.
 - Blockbook (syndicate-dash) sends signed-in buyers here; its own `?view=compare` is for sellers and admin.
 - `POST /?view=compare-beat`: cleared viewers only, one email to Chad, 5 per viewer per day, no Pipeline writes. Tests: `tests/test_compare.py`.
