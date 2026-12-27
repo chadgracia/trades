@@ -5593,7 +5593,7 @@ def compare_page(event):
             lis = ''.join(f'<li data-n="{esc(n.lower(), quote=True)}"><a href="/?view=compare&amp;company={c}">'
                           f'<b>{esc(n)}</b><span>{counts(v)}</span></a></li>' for n, c, v in items if n)
             return _cmp_page(event, "Compare offers", '<h1>Compare offers</h1><p class="cmp-lead">Companies with more than '
-                             'one live offer. Pick one to see which works out best for your size.</p>'
+                             'one live offer. Pick one to compare their terms side by side.</p>'
                              '<input id="cmp-find" type="search" placeholder="Find a company" aria-label="Find a company">'
                              f'<ul class="cmp-index">{lis}</ul><script>{CMP_INDEX_JS}</script>', is_admin)
         if cmp_live_intro(raw.values(), cid, pids):
