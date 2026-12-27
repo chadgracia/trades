@@ -42,6 +42,8 @@ _syndicate_tenant_cache = {"emails": None}
 GA_MEASUREMENT_ID = "G-L9JN3TRR2S"
 GA_MP_SECRET = os.environ.get("GA_MP_SECRET", "")
 COGNITO_USER_POOL_ID = "us-east-1_dsttCAQX7"
+# Read by chadgracia/pipeline-agent (_signup_attribution). Keep the prefix in step.
+SIGNUP_ATTR_PREFIX = "deal-gate/requests/attribution/"
 
 
 def _cognito_is_new_user(email):
@@ -67,6 +69,25 @@ def _cognito_is_new_user(email):
         return None
 
 
+def _ga_session_id(raw):
+    """Session id from the GA4 _ga_<stream> cookie (GS1.1.<id>.… or GS2.1.s<id>$o…), else ''."""
+    m = re.match(r"GS\d\.\d\.s?(\d{9,11})(?:[.$]|$)", str(raw or ""))
+    return m.group(1) if m else ""
+
+
+def _save_signup_attribution(event, email):
+    """Brand-new login: keep how they first found us (gg_ft cookie) for the CRM agent, which
+    reads it when it creates the lead. Keyed by a hash of the address. Never raises."""
+    try:
+        ft = ft_parse(_get_cookie(event, FT_COOKIE)) or {"channel": "unknown", "host": "", "page": "", "first_seen": ""}
+        key = SIGNUP_ATTR_PREFIX + hashlib.sha256(email.strip().lower().encode()).hexdigest() + ".json"
+        boto3.client('s3').put_object(Bucket=DG_BUCKET, Key=key, ContentType="application/json",
+                                      Body=json.dumps(dict(ft, at=datetime.now(timezone.utc).isoformat())).encode())
+        logger.info(f"signup attribution saved: {ft['channel']}")
+    except Exception as e:
+        logger.warning(f"signup attribution not saved ({type(e).__name__})")
+
+
 def _ga_send_event(event, name):
     """Fire one GA4 Measurement Protocol event. No PII. Never raises."""
     if not GA_MP_SECRET:
@@ -77,10 +98,14 @@ def _ga_send_event(event, name):
             client_id = parts[-2] + '.' + parts[-1]
         else:
             client_id = f"{random.randint(1, 2**31 - 1)}.{int(time.time())}"
+        params = {"method": "Cognito", "engagement_time_msec": 1}
+        # Tie the event to the visitor's own GA session, else GA4 files it under "(not set)".
+        sess = _ga_session_id(_get_cookie(event, '_ga_' + GA_MEASUREMENT_ID[2:]))
+        if sess:
+            params["session_id"] = sess
         body = json.dumps({
             "client_id": client_id,
-            "events": [{"name": name,
-                        "params": {"method": "Cognito", "engagement_time_msec": 1}}],
+            "events": [{"name": name, "params": params}],
         }).encode()
         url = ("https://www.google-analytics.com/mp/collect?measurement_id="
                + GA_MEASUREMENT_ID + "&api_secret="
@@ -5223,6 +5248,8 @@ def lambda_handler(event, context):
             _ga_name = 'sign_up' if _cognito_is_new_user(email) else 'login'
             logger.info("GA4 auth event: %s", _ga_name)
             _ga_send_event(event, _ga_name)
+            if _ga_name == 'sign_up':
+                _save_signup_attribution(event, email)
 
         # Optional post-login bounce: `state` carries a base64url-encoded destination
         # URL (minted by a caller like CRMDealDetails) that wants the viewer sent
@@ -6775,3 +6802,106 @@ def lambda_handler(event, context):
     if dg_preview or dg_switch_enabled():
         _page_response['headers']['Cache-Control'] = 'private, no-store'
     return _page_response
+
+
+# --- First touch (shared verbatim: chadgracia/trades and chadgracia/CRMDealDetails) ---
+# Remembers how a visitor first found us, in a first-party cookie readable across
+# *.graciagroup.com: gg_ft = <channel>~<host>~<path>~<YYYYMMDD>. No personal data and nothing
+# stored server-side; trades reads it once, when a brand-new login is created.
+# chadgracia/web-builder writes the same cookie from src/components/Analytics.astro.
+FT_COOKIE = "gg_ft"
+FT_AI_HOSTS = ("chatgpt.com", "chat.openai.com", "claude.ai", "perplexity.ai", "gemini.google.com",
+               "copilot.microsoft.com", "copilot.com", "grok.com", "x.ai", "meta.ai", "chat.deepseek.com",
+               "chat.mistral.ai", "you.com", "notebooklm.google.com")
+FT_MAIL_HOSTS = ("mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com",
+                 "mail.yahoo.com", "lambda-url.us-east-1.on.aws")   # last one = our mailer click page
+FT_SEARCH_RE = re.compile(r"(^|\.)(google|bing|duckduckgo|yahoo|ecosia|yandex|baidu|startpage|qwant|kagi"
+                          r"|search\.brave)\.[a-z.]{2,6}$")
+
+
+def _ft_host_in(host, hosts):
+    return any(host == h or host.endswith("." + h) for h in hosts)
+
+
+def ft_channel(referrer, utm_source=""):
+    """(channel, host) for a referrer URL + utm_source; (None, '') = says nothing new."""
+    try:
+        host = (urllib.parse.urlsplit(str(referrer or "")).hostname or "").lower()
+    except ValueError:
+        host = ""
+    utm = re.sub(r"[^a-z0-9.-]", "", str(utm_source or "").lower())[:40]
+    if host.startswith("www."):
+        host = host[4:]
+    if _ft_host_in(host, FT_AI_HOSTS) or _ft_host_in(utm, FT_AI_HOSTS):
+        return "ai", host if _ft_host_in(host, FT_AI_HOSTS) else utm
+    if _ft_host_in(host, FT_MAIL_HOSTS) or utm in ("mailer", "newsletter", "email"):
+        return "email", host or utm
+    if _ft_host_in(host, ("linkedin.com", "lnkd.in")) or "linkedin" in utm:
+        return "linkedin", "linkedin.com"
+    if FT_SEARCH_RE.search(host):
+        return "search", host
+    if _ft_host_in(host, ("amazoncognito.com",)):
+        return None, ""
+    if host == "graciagroup.com":
+        return "website", host
+    if _ft_host_in(host, ("graciagroup.com",)):
+        return None, ""
+    if host:
+        return "referral", re.sub(r"[^a-z0-9.-]", "", host)[:60]
+    return "direct", ""
+
+
+def ft_parse(raw):
+    """gg_ft value -> {channel, host, page, first_seen}, or None when missing / malformed."""
+    p = str(raw or "").split("~")
+    if len(p) != 4 or not re.fullmatch(r"[a-z]{2,12}", p[0]) or not re.fullmatch(r"\d{8}", p[3]) \
+            or not re.fullmatch(r"[a-z0-9.-]{0,60}", p[1]) or not re.fullmatch(r"/[A-Za-z0-9/_.-]{0,80}", p[2]):
+        return None
+    return {"channel": p[0], "host": p[1], "page": p[2], "first_seen": f"{p[3][:4]}-{p[3][4:6]}-{p[3][6:]}"}
+
+
+def ft_cookie(event):
+    """Set-Cookie string for this page view, or None. First known channel wins; a stored
+    'direct' is replaced once by a later visit that does say where it came from."""
+    event = event if isinstance(event, dict) else {}
+    qp = event.get("queryStringParameters") or {}
+    method = ((event.get("requestContext") or {}).get("http") or {}).get("method") or "GET"
+    if method != "GET" or any(k in qp for k in ("code", "view", "admin_key", "auth", "sso")):
+        return None
+    raw = [c for c in (event.get("cookies") or [])]
+    hdrs = {str(k).lower(): v for k, v in (event.get("headers") or {}).items()}
+    raw += str(hdrs.get("cookie") or "").split(";")
+    old = next((ft_parse(c.strip()[len(FT_COOKIE) + 1:]) for c in raw
+                if c.strip().startswith(FT_COOKIE + "=")), None)
+    if old and old["channel"] != "direct":
+        return None
+    channel, host = ft_channel(hdrs.get("referer"), qp.get("utm_source"))
+    if channel is None or (old and channel == "direct"):
+        return None
+    deal = str(qp.get("deal_id") or "")
+    path = f"/deal/{deal}" if deal.isdigit() else str(event.get("rawPath") or "/")
+    path = re.sub(r"[^A-Za-z0-9/_.-]", "", path)[:80]
+    val = f"{channel}~{host}~{path if path.startswith('/') else '/' + path}~{time.strftime('%Y%m%d', time.gmtime())}"
+    return f"{FT_COOKIE}={val}; Max-Age=15552000; Domain=.graciagroup.com; Path=/; Secure; SameSite=Lax"
+
+
+def ft_apply(event, response):
+    """Add the first-touch cookie to a normal HTML page. Never raises, never touches the body."""
+    try:
+        if isinstance(response, dict) and response.get("statusCode") == 200 \
+                and "text/html" in str((response.get("headers") or {}).get("Content-Type", "")):
+            c = ft_cookie(event)
+            if c:
+                return dict(response, cookies=list(response.get("cookies") or []) + [c])
+    except Exception as e:
+        logger.warning(f"first touch skipped ({type(e).__name__})")
+    return response
+# --- end first touch shared block ---
+
+
+_handle_request = lambda_handler
+
+
+def lambda_handler(event, context):
+    """AWS entry point: the page itself, plus the first-touch cookie."""
+    return ft_apply(event, _handle_request(event, context))

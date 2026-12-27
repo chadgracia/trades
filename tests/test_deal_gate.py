@@ -177,7 +177,7 @@ lf = load_module(os.path.join(ROOT, "lambda_function.py"), "trades_lf_dealgate")
 def run(mod, qp=None, cookies=None, env=None, **kw):
     with mock.patch.object(mod.urllib.request, "urlopen", offline), \
             mock.patch.dict(os.environ, env if env is not None else {"VIEW_LINK_SECRET": VIEW_SECRET}):
-        return mod.lambda_handler(event(qp, cookies, **kw), None)
+        return mod._handle_request(event(qp, cookies, **kw), None)
 
 
 class SwitchOffIdentical(unittest.TestCase):
